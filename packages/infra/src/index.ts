@@ -36,6 +36,7 @@ export {
   type ProductionDomain,
   type PreviewProtection,
   type SkewProtectionMaxAge,
+  type StageDomain,
   type VercelProjectArgs,
   type VercelProjectSettings,
 } from './vercel-project.js';

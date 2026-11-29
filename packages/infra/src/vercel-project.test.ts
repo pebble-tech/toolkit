@@ -778,3 +778,94 @@ describe('VercelProject with a project-scoped Vercel token', () => {
     ]);
   });
 });
+
+describe('VercelProject stage domain with dns: false', () => {
+  const run = async (stack: string, domain: unknown, extra: Partial<VercelProjectArgs> = {}) => {
+    const invokes: string[] = [];
+    const mocks: pulumi.runtime.Mocks = {
+      newResource: defaultMocks.newResource,
+      call(args) {
+        invokes.push(args.token);
+        return defaultMocks.call(args);
+      },
+    };
+    const result = await runProgram({ project: 'basefresh', stack, mocks }, () => {
+      const stage = new Stage('stage', { product: 'basefresh' });
+      const project = new VercelProject('web', {
+        stage,
+        ...stageArgs(stack),
+        ...extra,
+        domain: domain as VercelProjectArgs['domain'],
+      });
+      return { url: project.url };
+    });
+    return { ...result, invokes };
+  };
+
+  test.each(['staging', 'prod'])(
+    '%s binds the domain in Vercel and makes no DNS record and no lookup',
+    async (stack) => {
+      const { hostname } = stageArgs(stack).domain;
+      const { resources, invokes, result } = await run(stack, { hostname, dns: false });
+      expect(ofType(resources, 'vercel:index/projectDomain:ProjectDomain').map((r) => [r.name, r.inputs])).toEqual([
+        [
+          'web-domain',
+          {
+            projectId: 'prj_123',
+            domain: hostname,
+            ...(stack === 'staging' ? { customEnvironmentId: 'env_staging' } : {}),
+          },
+        ],
+      ]);
+      expect(ofType(resources, 'cloudflare:index/dnsRecord:DnsRecord')).toEqual([]);
+      expect(resources.filter((r) => r.type.startsWith('cloudflare:'))).toEqual([]);
+      expect(invokes.filter((t) => t.includes('getDomainConfig'))).toEqual([]);
+      expect(result.url).toBe(`https://${hostname}`);
+    }
+  );
+
+  test.each(['staging', 'prod'])(
+    '%s: the project domain is the same resource as with a zoneId, so switching replaces nothing',
+    async (stack) => {
+      const { hostname } = stageArgs(stack).domain;
+      const shape = (resources: Registration[]) =>
+        ofType(resources, 'vercel:index/projectDomain:ProjectDomain').map((r) => ({
+          urn: r.urn,
+          inputs: r.inputs,
+          protect: r.protect,
+          retainOnDelete: r.retainOnDelete,
+          deleteBeforeReplace: r.deleteBeforeReplace,
+          parent: r.parent,
+        }));
+      const skipped = await run(stack, { hostname, dns: false });
+      const bound = await run(stack, { hostname, zoneId: 'zone-1' });
+      expect(shape(skipped.resources)).toEqual(shape(bound.resources));
+      expect(shape(skipped.resources)).toHaveLength(1);
+    }
+  );
+
+  test('a fixed cnameTarget is accepted and unused', async () => {
+    const { hostname } = stageArgs('prod').domain;
+    const { resources, invokes } = await run('prod', { hostname, dns: false }, { cnameTarget: 'cname.vercel-dns.com' });
+    expect([
+      ofType(resources, 'vercel:index/projectDomain:ProjectDomain').length,
+      resources.filter((r) => r.type.startsWith('cloudflare:')).length,
+      invokes.filter((t) => t.includes('getDomainConfig')).length,
+    ]).toEqual([1, 0, 0]);
+  });
+
+  test.each([
+    ['no zoneId and no dns: false', { hostname: 'app-basefresh.pebbletech.my' }],
+    ['dns: true', { hostname: 'app-basefresh.pebbletech.my', dns: true }],
+    ['dns: false beside a zoneId', { hostname: 'app-basefresh.pebbletech.my', dns: false, zoneId: 'zone-1' }],
+    ['an undefined zoneId', { hostname: 'app-basefresh.pebbletech.my', zoneId: undefined }],
+  ])('refuses %s', async (_what, domain) => {
+    await expect(run('prod', domain)).rejects.toThrow(OwnershipError);
+  });
+
+  test('applies the hostname rules to both forms', async () => {
+    await expect(run('prod', { hostname: 'app-basefresh-stg.pebbletech.my', dns: false })).rejects.toThrow(
+      NamespaceError
+    );
+  });
+});
