@@ -118,14 +118,23 @@ export interface VercelProjectArgs {
    * types and the domains are unchanged. Unset, each CNAME is the target Vercel recommends for its hostname.
    */
   cnameTarget?: pulumi.Input<string>;
-  /** The stage's web domain, bound to its environment, with an unproxied CNAME in Cloudflare. */
-  domain?: { hostname: string; zoneId: pulumi.Input<string> };
+  /**
+   * The stage's web domain, bound to its environment. With `zoneId`, an unproxied CNAME is made in that Cloudflare zone.
+   * With `dns: false`, the domain is only bound in Vercel: no Cloudflare record and no Vercel domain config lookup, for
+   * a repo that holds no Cloudflare token (its bootstrap makes the record). `cnameTarget` then has no use for it.
+   */
+  domain?: StageDomain;
   /**
    * `prod` only: production hostnames outside the stage shape, such as `new.pebbletech.my` or the apex
    * `pebbletech.my`. See [Custom and apex domains](README.md#custom-and-apex-domains).
    */
   productionDomains?: ProductionDomain[];
 }
+
+/** The stage domain: with a Cloudflare zone to put its CNAME in, or `dns: false` to bind it in Vercel only. */
+export type StageDomain =
+  | { hostname: string; zoneId: pulumi.Input<string>; dns?: undefined }
+  | { hostname: string; dns: false; zoneId?: undefined };
 
 /** A custom or apex production hostname. */
 export interface ProductionDomain {
@@ -197,7 +206,16 @@ export class VercelProject extends pulumi.ComponentResource {
           'staging env vars and domain belong to a custom environment: pass `customEnvironmentId`'
         );
       }
-      if (args.domain) stage.assertOwnsHostname(args.domain.hostname);
+      if (args.domain) {
+        // Types forbid these too; this is for callers without them. A skip is explicit, never a missing `zoneId`.
+        const { zoneId, dns } = args.domain;
+        if (dns === false ? zoneId !== undefined : dns !== undefined || zoneId === undefined) {
+          throw new OwnershipError(
+            `domain "${args.domain.hostname}": pass \`zoneId\` for its CNAME, or \`dns: false\` alone to bind it in Vercel only`
+          );
+        }
+        stage.assertOwnsHostname(args.domain.hostname);
+      }
       assertProductionDomains(stage, args);
       assertNoSecretsInPlainText(`VercelProject ${name}`, args.vars ?? {}, args.plainTextAllowed);
     }
@@ -289,27 +307,29 @@ export class VercelProject extends pulumi.ComponentResource {
           { projectId, teamId, domain: hostname, customEnvironmentId: args.customEnvironmentId },
           { ...child({ deleteBeforeReplace: true }), retainOnDelete: false }
         );
-        const recommended =
-          args.cnameTarget === undefined
-            ? vercel.getDomainConfigOutput(
-                { domain: hostname, projectIdOrName: projectId, teamId },
-                { parent: this, dependsOn: [domain] }
-              ).recommendedCname
-            : pulumi.output(args.cnameTarget);
-        new cloudflare.DnsRecord(
-          `${name}-cname`,
-          {
-            zoneId,
-            name: hostname,
-            type: 'CNAME',
-            content: recommended.apply((cname) => cname.replace(/\.$/, '')),
-            ttl: 1,
-            proxied: false,
-          },
-          // The DNS change waits for Vercel's binding: through the lookup, which waits on the domain, or, with a
-          // fixed target and no lookup, explicitly. Left as it was without `cnameTarget`, so 0.7.0's registration holds.
-          child(args.cnameTarget === undefined ? undefined : { dependsOn: [domain] })
-        );
+        if (zoneId !== undefined) {
+          const recommended =
+            args.cnameTarget === undefined
+              ? vercel.getDomainConfigOutput(
+                  { domain: hostname, projectIdOrName: projectId, teamId },
+                  { parent: this, dependsOn: [domain] }
+                ).recommendedCname
+              : pulumi.output(args.cnameTarget);
+          new cloudflare.DnsRecord(
+            `${name}-cname`,
+            {
+              zoneId,
+              name: hostname,
+              type: 'CNAME',
+              content: recommended.apply((cname) => cname.replace(/\.$/, '')),
+              ttl: 1,
+              proxied: false,
+            },
+            // The DNS change waits for Vercel's binding: through the lookup, which waits on the domain, or, with a
+            // fixed target and no lookup, explicitly. Left as it was without `cnameTarget`, so 0.7.0's registration holds.
+            child(args.cnameTarget === undefined ? undefined : { dependsOn: [domain] })
+          );
+        }
       }
       const production = (args.productionDomains ?? []).map((spec) =>
         productionDomain(name, spec, { projectId, teamId, cnameTarget: args.cnameTarget, parent: this, child })

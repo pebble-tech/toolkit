@@ -483,6 +483,22 @@ in two releases:
 
 For a client's zone, add what `clientDnsRecords` lists.
 
+### Stage domain without DNS
+
+A repo that holds no Cloudflare token passes `dns: false` in place of `zoneId`: the domain is bound in Vercel, and
+`VercelProject` makes no Cloudflare record and no Vercel domain config lookup (`cnameTarget` is then unused for it).
+The bootstrap that does hold the token makes the CNAME. Vercel's verification still runs against whatever records exist
+([Verify a Vercel domain](#verify-a-vercel-domain)). The resource is the same `<name>-domain`, so adding a `zoneId`
+later changes nothing in Vercel.
+
+```ts
+new VercelProject('web', {
+  stage,
+  projectId: project.id,
+  domain: { hostname: stage.hostname('app', 'pebbletech.my'), dns: false },
+});
+```
+
 ### Custom and apex domains
 
 `productionDomains` (on `prod` only) binds hostnames outside the stage shape to production: a name in a zone, such as
