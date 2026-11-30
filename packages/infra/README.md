@@ -396,6 +396,19 @@ pulumi state delete '<urn>' -s shared
 
 The project itself is protected too, so its replacement needs the same unprotect.
 
+### Function regions
+
+A new Vercel project runs its functions in Vercel's default region (`iad1`, Washington), whatever region the database
+or the visitors are in. `project.functionRegions` sets the project's default Serverless Function regions, by Vercel
+region id (`resourceConfig.functionDefaultRegions` in the provider). Only the `shared` stack, which creates the
+project, takes it; `staging` and `prod` look the project up by id and have no such setting. Unset sends nothing, so the
+project keeps whatever region it has (a region set by hand in the dashboard shows no diff). A list that is empty,
+repeats a region or holds anything but an id like `sin1` is refused.
+
+```ts
+new VercelProject('web', { stage, project: { rootDirectory: 'apps/web', functionRegions: ['sin1'] } });
+```
+
 ### Skew Protection
 
 A browser tab opened before a deploy keeps running the old code. Without Skew Protection its requests reach the new
