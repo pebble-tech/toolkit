@@ -69,6 +69,24 @@ export type NodeVersion = '18.x' | '20.x' | '22.x' | '24.x';
  */
 export type SkewProtectionMaxAge = '30 minutes' | '4 hours' | '12 hours' | '1 day' | '7 days';
 
+const REGION_ID = /^[a-z]{3}[0-9]$/;
+
+/** Types forbid these too; this is for callers without them. An empty list would ask the provider for no region. */
+function assertFunctionRegions(regions: unknown): void {
+  if (regions === undefined) return;
+  if (!Array.isArray(regions) || regions.length === 0) {
+    throw new NamespaceError('`functionRegions` must be a non-empty array of Vercel region ids such as `sin1`');
+  }
+  for (const region of regions) {
+    if (typeof region !== 'string' || !REGION_ID.test(region)) {
+      throw new NamespaceError(`function region ${JSON.stringify(region)} is not a Vercel region id such as "sin1"`);
+    }
+  }
+  if (new Set(regions).size !== regions.length) {
+    throw new NamespaceError('`functionRegions` names a region twice');
+  }
+}
+
 /** Project settings, owned by the `shared` stack. */
 export interface VercelProjectSettings {
   /** Defaults to `<product>-web`; must start with `<product>-`. */
@@ -92,6 +110,12 @@ export interface VercelProjectSettings {
    * old. Default `12 hours`, Vercel's default on Pro. `false` turns it off.
    */
   skewProtection?: SkewProtectionMaxAge | false;
+  /**
+   * The project's default Serverless Function regions, by Vercel region id (`['sin1']`). Owned by the `shared` stack,
+   * which creates the project. Unset sends nothing, so the project keeps the region it has (Vercel's default for a new
+   * project). A non-empty list of distinct ids shaped like `sin1`, `iad1`, `fra1`.
+   */
+  functionRegions?: string[];
 }
 
 export interface VercelProjectArgs {
@@ -194,6 +218,7 @@ export class VercelProject extends pulumi.ComponentResource {
       if (args.vars || args.secrets || args.domain || args.productionDomains || args.projectId) {
         throw new OwnershipError('env vars and domains belong to the staging and prod stacks, not shared');
       }
+      assertFunctionRegions(args.project.functionRegions);
       const projectName = args.project.name ?? `${stage.product}-web`;
       if (!projectName.startsWith(`${stage.product}-`)) {
         throw new NamespaceError(`Vercel project "${projectName}" must start with "${stage.product}-"`);
@@ -242,6 +267,8 @@ export class VercelProject extends pulumi.ComponentResource {
           vercelAuthentication: { deploymentType: settings.protection ?? 'only_preview_deployments' },
           // Unset is off: the provider sends a max age of 0.
           skewProtection: settings.skewProtection === false ? undefined : (settings.skewProtection ?? '12 hours'),
+          // Unset sends no `resourceConfig` at all, so a project whose region was set by hand gets no diff.
+          ...(settings.functionRegions ? { resourceConfig: { functionDefaultRegions: settings.functionRegions } } : {}),
         },
         child()
       );

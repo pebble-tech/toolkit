@@ -15,6 +15,7 @@ import {
   type SkewProtectionMaxAge,
   Stage,
   VercelProject,
+  type VercelProjectSettings,
   type VercelProjectArgs,
 } from './index.js';
 import { defaultMocks, type Registration, runProgram, valueOf } from './testing.js';
@@ -51,6 +52,7 @@ const shipped = (file: string) => {
   return existsSync(path) ? readFileSync(path) : Buffer.alloc(0);
 };
 
+const PROJECT_TYPE = 'vercel:index/project:Project';
 const ofType = (resources: { type: string }[], type: string) => resources.filter((r) => r.type === type) as any[];
 
 describe('VercelProject on the shared stack', () => {
@@ -208,6 +210,33 @@ describe('VercelProject on the shared stack', () => {
       customEnvironmentIds: { staging: 'web-staging-id' },
       bypassSecret: 'mock-bypass-web-bypass',
     });
+  });
+
+  test('sets the default function regions, in order, and never the deprecated single region', async () => {
+    const inputs = async (functionRegions: string[]) =>
+      ofType((await vercelIn('shared', { project: { ...PROJECT, functionRegions } })).resources, PROJECT_TYPE)[0]
+        .inputs;
+    const [one, two] = [await inputs(['sin1']), await inputs(['sin1', 'hnd1'])];
+    expect([one.resourceConfig, two.resourceConfig, 'serverlessFunctionRegion' in one]).toEqual([
+      { functionDefaultRegions: ['sin1'] },
+      { functionDefaultRegions: ['sin1', 'hnd1'] },
+      false,
+    ]);
+  });
+
+  test('sends no resourceConfig when functionRegions is unset', async () => {
+    const { resources } = await vercelIn('shared', { project: PROJECT });
+    expect('resourceConfig' in ofType(resources, PROJECT_TYPE)[0].inputs).toBe(false);
+  });
+
+  test('refuses function regions that are empty, a bare string, not region ids, or repeated', async () => {
+    // @ts-expect-error a bare string is not a list of regions
+    const bare: VercelProjectSettings['functionRegions'] = 'sin1';
+    const refused = [[], bare, ['Singapore'], ['sin'], ['SIN1'], ['sin1', 'sin1']];
+    expect.assertions(refused.length);
+    for (const functionRegions of refused) {
+      await expect(vercelIn('shared', { project: { ...PROJECT, functionRegions } })).rejects.toThrow(NamespaceError);
+    }
   });
 
   test('protects and retains what it owns, since production deploys to it', async () => {
