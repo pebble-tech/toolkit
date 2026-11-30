@@ -108,7 +108,10 @@ const db = new Database('db', { stage, adminUrl: config.requireSecret('pgAdminUr
   any program reading `directUrl` in the same update find the schemas: the direct URL waits for them and their grants.
 - A preview's schemas are dropped with what they hold (`dropCascade`), as the preview's whole database is. On staging
   and prod a schema is dropped only when it is empty: taking a schema that holds tables out of the list fails the `up`
-  rather than destroying its data. Move or drop its tables first.
+  rather than destroying its data. Move or drop its tables first. The same holds for a whole-stack `destroy` of a
+  staging stack: the schema is declared without `dropCascade`, so the destroy stops at the schema while its tables
+  exist. Remove what the schema holds (its tables and any other objects in it), then drop the schema, by hand before
+  destroying again.
 - The component sets no `search_path`: the app names its schema in its queries or its connection settings.
 - PUBLIC's CONNECT revoke is on the database and stays whatever the list says.
 
@@ -399,11 +402,12 @@ The project itself is protected too, so its replacement needs the same unprotect
 ### Function regions
 
 A new Vercel project runs its functions in Vercel's default region (`iad1`, Washington), whatever region the database
-or the visitors are in. `project.functionRegions` sets the project's default Serverless Function regions, by Vercel
-region id (`resourceConfig.functionDefaultRegions` in the provider). Only the `shared` stack, which creates the
-project, takes it; `staging` and `prod` look the project up by id and have no such setting. Unset sends nothing, so the
-project keeps whatever region it has (a region set by hand in the dashboard shows no diff). A list that is empty,
-repeats a region or holds anything but an id like `sin1` is refused.
+or the visitors are in. `project.functionRegions` sets `resourceConfig.functionDefaultRegions` on the project the `shared` stack
+manages, by Vercel region id; `staging` and `prod` look the project up by id and have no such setting. Changing it is
+an update in place, never a replace, and takes effect on the next deployment. The order does not matter: the provider
+stores the regions as a set. Unset sends nothing, so the project keeps whatever region it has (a region set by hand in
+the dashboard shows no diff). A list that is empty, repeats a region or holds anything but an id like `sin1` is
+refused.
 
 ```ts
 new VercelProject('web', { stage, project: { rootDirectory: 'apps/web', functionRegions: ['sin1'] } });
