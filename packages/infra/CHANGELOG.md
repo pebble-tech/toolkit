@@ -1,5 +1,14 @@
 # @pebbletech/infra
 
+## 0.12.0
+
+### Minor Changes
+
+- e56ad2e: `VercelProject`'s `project` takes `functionRegions`, a list of Vercel region ids (`['sin1']`), sent to the provider as
+  `resourceConfig.functionDefaultRegions`. Only the `shared` stack, which creates the project, takes it. Unset sends no
+  `resourceConfig`, so the project's inputs are unchanged. An empty list, a repeated region or anything that is not an id
+  like `sin1` is refused.
+
 ## 0.11.0
 
 ### Minor Changes
