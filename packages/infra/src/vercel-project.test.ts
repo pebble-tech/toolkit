@@ -212,7 +212,7 @@ describe('VercelProject on the shared stack', () => {
     });
   });
 
-  test('sets the default function regions, in order, and never the deprecated single region', async () => {
+  test('sets the default function regions and never the deprecated single region', async () => {
     const inputs = async (functionRegions: string[]) =>
       ofType((await vercelIn('shared', { project: { ...PROJECT, functionRegions } })).resources, PROJECT_TYPE)[0]
         .inputs;
