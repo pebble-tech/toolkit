@@ -110,7 +110,8 @@ const db = new Database('db', { stage, adminUrl: config.requireSecret('pgAdminUr
   and prod a schema is dropped only when it is empty: taking a schema that holds tables out of the list fails the `up`
   rather than destroying its data. Move or drop its tables first. The same holds for a whole-stack `destroy` of a
   staging stack: the schema is declared without `dropCascade`, so the destroy stops at the schema while its tables
-  exist. Drop the tables, then the schema, by hand before destroying again.
+  exist. Remove what the schema holds (its tables and any other objects in it), then drop the schema, by hand before
+  destroying again.
 - The component sets no `search_path`: the app names its schema in its queries or its connection settings.
 - PUBLIC's CONNECT revoke is on the database and stays whatever the list says.
 
