@@ -1,5 +1,11 @@
 # @pebbletech/cms
 
+## 0.5.1
+
+### Patch Changes
+
+- ba151a6: A storage collection's server-side upload is stored in R2 before the collection's own afterChange hooks run, so a purge or notice hook no longer sees a file that is not there yet.
+
 ## 0.5.0
 
 ### Minor Changes
