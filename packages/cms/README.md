@@ -239,7 +239,10 @@ createCmsConfig({
 
 `stamps` is stored in R2 but uploaded through the CMS only. The signing endpoint answers 403 for it to every user, and
 the admin sends its files to the server instead of R2. The upload is stored before the collection's own `afterChange`
-hooks run, so a purge or notice hook there finds the file already in R2.
+hooks run, so a purge or notice hook there finds the file already in R2. Because the file is stored first, a hook that
+throws after it leaves the stored file in place while the document save rolls back, and a replacement under the same
+filename overwrites the old object. Write a hook that can fail so it does not throw; `withRevalidateHooks` and
+`notifySlackOnCreate` log their failures and never throw.
 
 An opted-out collection also gets its own folder in the bucket, named by its slug: its files are stored at
 `stamps/<filename>`, their URLs under `MEDIA_BASE_URL` include `/stamps/`, and a `prefix` set on a document stays
