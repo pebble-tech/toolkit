@@ -48,6 +48,9 @@ compiled ESM (`dist/`) plus any files its `files` list names. See `README.md` fo
   READMEs give a product names `@pebbletech/infra@next` (`package.test.ts` checks it). Leave it in place; leaving pre
   mode is its own PR (`pnpm changeset pre exit`) that also takes `@next` out of the install lines README "Prereleases"
   lists.
+- Extend Payload only through its documented config, hooks and public exports (for the admin, `@payloadcms/ui`'s client
+  exports such as `Dropzone`, `EditUpload`, `useField`, `useUploadEdits`). Never wrap a stock component to change its
+  internal behaviour, patch Payload, or import from its `dist` paths. If no public way exists, say so and stop.
 
 ## Naming
 
