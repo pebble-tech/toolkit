@@ -504,7 +504,9 @@ For a client's zone, add what `clientDnsRecords` lists.
 
 A repo that holds no Cloudflare token passes `dns: false` in place of `zoneId`: the domain is bound in Vercel, and
 `VercelProject` makes no Cloudflare record and no Vercel domain config lookup (`cnameTarget` is then unused for it).
-The bootstrap that does hold the token makes the CNAME. Vercel's verification still runs against whatever records exist
+The bootstrap that does hold the token makes the CNAME. Make it after the first deploy has bound the hostname to the
+project: while a CNAME points at Vercel and no project has bound the hostname, another Vercel team could claim it. Make
+it earlier only if you accept that short dangling-CNAME window. Vercel's verification still runs against whatever records exist
 ([Verify a Vercel domain](#verify-a-vercel-domain)). The resource is the same `<name>-domain`, so adding a `zoneId`
 later changes nothing in Vercel.
 
