@@ -9,7 +9,7 @@ import { type Registration, runProgram } from './testing.js';
 
 /**
  * What the engine received from `VercelProject` programs that pass only the options 0.7.0 had: every URN, type, name,
- * input, option and dependency. `vercel-compat.golden.json` was captured from 0.7.0's code (origin/main 4738a3b) before
+ * input, option, provider and dependency. `vercel-compat.golden.json` was captured from 0.7.0's code (origin/main 4738a3b) before
  * the custom and apex domain options were added, and is never regenerated: a changed URN makes Pulumi replace a live
  * project, environment variable, domain or DNS record.
  */
@@ -80,6 +80,7 @@ const recorded = (resources: Registration[]) =>
       type: r.type,
       name: r.name,
       parent: r.parent,
+      provider: portable(r.provider),
       custom: r.custom,
       protect: r.protect,
       retainOnDelete: r.retainOnDelete,
