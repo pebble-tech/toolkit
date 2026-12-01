@@ -178,23 +178,51 @@ function r2Plugin(
           [base, prefix, encodeURIComponent(filename)].filter(Boolean).join('/'),
       }
     : true;
-  return s3Storage({
-    bucket: storage.bucket,
-    clientUploads,
-    // `prefix: slug` is the collection's own folder: every key it writes, and any prefix a caller sets on a document, stays
-    // beneath it, so an upload cannot name a key another collection owns.
-    collections: Object.fromEntries(
-      slugs.map((slug) => [slug, folders ? { ...(collection === true ? {} : collection), prefix: slug } : collection])
-    ),
-    config: {
-      endpoint,
-      region: 'auto',
-      credentials: { accessKeyId: storage.accessKeyId, secretAccessKey: storage.secretAccessKey },
-      // R2 rejects the CRC32 checksums the AWS SDK adds to presigned uploads by default.
-      requestChecksumCalculation: 'WHEN_REQUIRED',
-      responseChecksumValidation: 'WHEN_REQUIRED',
-    },
-  });
+  return storedBeforeOwnHooks(
+    slugs,
+    s3Storage({
+      bucket: storage.bucket,
+      clientUploads,
+      // `prefix: slug` is the collection's own folder: every key it writes, and any prefix a caller sets on a document, stays
+      // beneath it, so an upload cannot name a key another collection owns.
+      collections: Object.fromEntries(
+        slugs.map((slug) => [slug, folders ? { ...(collection === true ? {} : collection), prefix: slug } : collection])
+      ),
+      config: {
+        endpoint,
+        region: 'auto',
+        credentials: { accessKeyId: storage.accessKeyId, secretAccessKey: storage.secretAccessKey },
+        // R2 rejects the CRC32 checksums the AWS SDK adds to presigned uploads by default.
+        requestChecksumCalculation: 'WHEN_REQUIRED',
+        responseChecksumValidation: 'WHEN_REQUIRED',
+      },
+    })
+  );
+}
+
+// The cloud-storage plugin appends its afterChange hook (the R2 PUT) after the collection's own, so a purge or notice
+// hook would run before the object exists. Hooks the plugin added, found by reference, move to the front; the rest keep
+// their order.
+function storedBeforeOwnHooks(slugs: string[], plugin: Plugin): Plugin {
+  return async (incoming) => {
+    const before = new Map(
+      (incoming.collections ?? [])
+        .filter((collection) => slugs.includes(collection.slug))
+        .map((collection) => [collection.slug, new Set<unknown>(collection.hooks?.afterChange)])
+    );
+    const config = await plugin(incoming);
+    return {
+      ...config,
+      collections: config.collections?.map((collection) => {
+        const known = before.get(collection.slug);
+        const hooks = collection.hooks?.afterChange;
+        if (!known || !hooks) return collection;
+        const added = hooks.filter((hook) => !known.has(hook));
+        const rest = hooks.filter((hook) => known.has(hook));
+        return { ...collection, hooks: { ...collection.hooks, afterChange: [...added, ...rest] } };
+      }),
+    };
+  };
 }
 
 // Media and the listed collections keep the bucket root, where existing files already are. An opted-out collection is

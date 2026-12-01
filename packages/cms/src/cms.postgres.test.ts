@@ -57,6 +57,8 @@ async function sql<T extends pg.QueryResultRow>(database: string, query: string,
 interface Received {
   headers: IncomingHttpHeaders;
   body: string;
+  // The R2 keys already written when the purge arrived.
+  storedAtArrival: string[];
 }
 
 let server: Server;
@@ -107,6 +109,12 @@ function fakeR2(): { puts: string[]; restore: () => void } {
   };
 }
 
+// The fake R2 an upload test has open, so hooks and the purge server can see what is stored when they run.
+let activeR2: { puts: string[] } | undefined;
+// What each afterChange hook of the `stamp-albums` collection saw: its name and the R2 keys stored by then.
+const hookSightings: { hook: string; stored: string[] }[] = [];
+const sight = (hook: string) => hookSightings.push({ hook, stored: [...(activeR2?.puts ?? [])] });
+
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
   'base64'
@@ -130,7 +138,7 @@ describe.skipIf(skipped)(`@pebbletech/cms on Postgres${skipped ? ` (${skipReason
       let body = '';
       req.on('data', (chunk: Buffer) => (body += chunk.toString()));
       req.on('end', () => {
-        purges.push({ headers: req.headers, body });
+        purges.push({ headers: req.headers, body, storedAtArrival: [...(activeR2?.puts ?? [])] });
         res.end('{}');
       });
     });
@@ -190,10 +198,38 @@ describe.skipIf(skipped)(`@pebbletech/cms on Postgres${skipped ? ` (${skipReason
       fields: [],
     }));
 
+    // A server-side upload collection with the hooks that act on the stored file: its own, a Slack notice, a purge.
+    const albums = withRevalidateHooks(
+      {
+        slug: 'stamp-albums',
+        access: submissionAccess('stamp-submitter'),
+        upload: { mimeTypes: ['image/png'] },
+        hooks: {
+          afterChange: [
+            () => void sight('first'),
+            notifySlackOnCreate(() => 'album notice', {
+              webhookUrl: 'https://hooks.slack.com/services/test',
+              fetch: (async () => {
+                sight('slack');
+                return new Response('ok');
+              }) as typeof fetch,
+            }),
+            () => void sight('last'),
+          ],
+        },
+        fields: [],
+      },
+      { siteUrl, secret: REVALIDATE_SECRET, bypassSecret: 'marketing-bypass' }
+    );
+
     config = await createCmsConfig({
       databaseUrl: databaseUrl(DATABASE),
-      collections: [pages, stamps, ...uploads],
-      storageCollections: ['stamp-uploads', { slug: 'stamp-pngs', clientUploads: false }],
+      collections: [pages, stamps, ...uploads, albums],
+      storageCollections: [
+        'stamp-uploads',
+        { slug: 'stamp-pngs', clientUploads: false },
+        { slug: 'stamp-albums', clientUploads: false },
+      ],
       serviceRoles: ['stamp-submitter'],
       maxUploadBytes: CAP,
       storage: {
@@ -515,6 +551,38 @@ describe.skipIf(skipped)(`@pebbletech/cms on Postgres${skipped ? ` (${skipReason
         expect(r2.puts.slice(1).every((key) => key.startsWith('/stamp-pngs/'))).toBe(true);
         expect(r2.puts.length).toBeGreaterThan(1);
       } finally {
+        r2.restore();
+      }
+    });
+
+    test("a server-side upload is in R2 before the collection's own, notice and purge hooks run, which keep their order", async () => {
+      hookSightings.length = 0;
+      purges.length = 0;
+      const r2 = fakeR2();
+      activeR2 = r2;
+      try {
+        const form = new FormData();
+        form.append('file', new Blob([PNG], { type: 'image/png' }), 'album.png');
+        form.append('_payload', JSON.stringify({}));
+        const response = await handleEndpoints({
+          config,
+          request: new Request('http://localhost:3000/api/stamp-albums', {
+            method: 'POST',
+            headers: { authorization: `users API-Key ${submitterKey}` },
+            body: form,
+          }),
+        });
+        expect(response.status).toBe(201);
+        const key = '/stamp-albums/album.png';
+        expect(r2.puts).toEqual([key]);
+        // The storage hook saves the file's metadata with an update before the create's own hooks run, so the hooks run
+        // twice: for that update (no notice, it only fires on create), then for the create. Each keeps its own order.
+        expect(hookSightings.map((seen) => seen.hook)).toEqual(['first', 'last', 'first', 'slack', 'last']);
+        expect(hookSightings.map((seen) => seen.stored)).toEqual(hookSightings.map(() => [key]));
+        expect(purges.map((purge) => purge.storedAtArrival)).toEqual(purges.map(() => [key]));
+        expect(purges.length).toBeGreaterThan(0);
+      } finally {
+        activeR2 = undefined;
         r2.restore();
       }
     });
