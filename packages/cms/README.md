@@ -73,7 +73,7 @@ It refuses to start:
 There is no fallback secret. `next build` runs with `NODE_ENV=production` and loads the config, so a CI build that has
 no real secrets sets throwaway values, such as `PAYLOAD_SECRET=$(openssl rand -hex 32)`.
 
-Outside development and test, Payload logs JSON lines, with errors (level 50 and up) on stderr and the rest on stdout, so Vercel shows them as errors. Payload still logs some errors, such as `ValidationError` and `NotFound`, at info by its own `loggingLevels`, which a site can change in its config. Local `pnpm dev` keeps the pretty logger. Pass `logger` to `createCmsConfig` (the same value as Payload's `logger`) to replace ours.
+On Vercel (`VERCEL` is set), Payload logs JSON lines, with errors (level 50 and up) on stderr and the rest on stdout, so Vercel shows them as errors. Payload still logs some errors, such as `ValidationError` and `NotFound`, at info by its own `loggingLevels`, which a site can change in its config. Everywhere else, including `pnpm dev` and CLI commands such as `payload migrate`, Payload keeps its own logger. Pass `logger` to `createCmsConfig` (the same value as Payload's `logger`) to replace ours.
 
 ## Users and roles
 

@@ -70,7 +70,7 @@ export interface CmsConfigOptions {
   /** Merged over the admin settings this package sets (`user`, `importMap`). */
   admin?: Config['admin'];
   /**
-   * Payload's `logger`, used as given. Default: in development and test Payload's own pretty logger; elsewhere JSON
+   * Payload's `logger`, used as given. Default: Payload's own logger, except when `VERCEL` is set, where it is JSON
    * lines with error and fatal on stderr and the rest on stdout.
    */
   logger?: Config['logger'];
@@ -289,9 +289,9 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
     globals: options.globals,
     ...(options.logger
       ? { logger: options.logger }
-      : devOrTest()
-        ? {}
-        : { logger: { options: { level: 'info' }, destination: createLevelSplitDestination() } }),
+      : process.env.VERCEL
+        ? { logger: { options: { level: 'info' }, destination: createLevelSplitDestination() } }
+        : {}),
     editor: options.editor ?? lexicalEditor(),
     localization: { locales, defaultLocale: locales[0]!, fallback: true },
     // autoGenerate off: outside production Payload otherwise spawns `payload generate:types` on every start, which in a

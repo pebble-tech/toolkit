@@ -43,21 +43,25 @@ describe('PAYLOAD_SECRET', () => {
 });
 
 describe('logger', () => {
-  test('outside development and test Payload logs through the stdout/stderr split destination', async () => {
+  test('on Vercel Payload logs through the stdout/stderr split destination', async () => {
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('PAYLOAD_SECRET', strong);
+    vi.stubEnv('VERCEL', '1');
     const logger = (await createCmsConfig({ storage: r2 })).logger;
     expect(logger).toMatchObject({ options: { level: 'info' }, destination: { write: expect.any(Function) } });
   });
 
-  test.each(['development', 'test'])('NODE_ENV=%s leaves Payload its own logger', async (env) => {
+  test.each(['development', 'test', 'production'])('NODE_ENV=%s without VERCEL leaves Payload its own logger', async (env) => {
     vi.stubEnv('NODE_ENV', env);
-    expect((await createCmsConfig()).logger).toBeUndefined();
+    vi.stubEnv('PAYLOAD_SECRET', strong);
+    vi.stubEnv('VERCEL', '');
+    expect((await createCmsConfig({ storage: r2 })).logger).toBeUndefined();
   });
 
   test('the logger option replaces ours', async () => {
     vi.stubEnv('NODE_ENV', 'production');
     vi.stubEnv('PAYLOAD_SECRET', strong);
+    vi.stubEnv('VERCEL', '1');
     const logger = { options: { level: 'warn' } };
     expect((await createCmsConfig({ storage: r2, logger })).logger).toBe(logger);
   });
