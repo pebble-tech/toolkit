@@ -42,6 +42,27 @@ describe('PAYLOAD_SECRET', () => {
   });
 });
 
+describe('logger', () => {
+  test('outside development and test Payload logs through the stdout/stderr split destination', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('PAYLOAD_SECRET', strong);
+    const logger = (await createCmsConfig({ storage: r2 })).logger;
+    expect(logger).toMatchObject({ options: { level: 'info' }, destination: { write: expect.any(Function) } });
+  });
+
+  test.each(['development', 'test'])('NODE_ENV=%s leaves Payload its own logger', async (env) => {
+    vi.stubEnv('NODE_ENV', env);
+    expect((await createCmsConfig()).logger).toBeUndefined();
+  });
+
+  test('the logger option replaces ours', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('PAYLOAD_SECRET', strong);
+    const logger = { options: { level: 'warn' } };
+    expect((await createCmsConfig({ storage: r2, logger })).logger).toBe(logger);
+  });
+});
+
 describe('R2 storage', () => {
   test('production refuses to start without the R2 settings, naming the missing ones', () => {
     vi.stubEnv('NODE_ENV', 'production');
