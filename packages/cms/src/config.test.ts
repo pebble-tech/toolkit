@@ -51,12 +51,15 @@ describe('logger', () => {
     expect(logger).toMatchObject({ options: { level: 'info' }, destination: { write: expect.any(Function) } });
   });
 
-  test.each(['development', 'test', 'production'])('NODE_ENV=%s without VERCEL leaves Payload its own logger', async (env) => {
-    vi.stubEnv('NODE_ENV', env);
-    vi.stubEnv('PAYLOAD_SECRET', strong);
-    vi.stubEnv('VERCEL', '');
-    expect((await createCmsConfig({ storage: r2 })).logger).toBeUndefined();
-  });
+  test.each(['development', 'test', 'production'])(
+    'NODE_ENV=%s without VERCEL leaves Payload its own logger',
+    async (env) => {
+      vi.stubEnv('NODE_ENV', env);
+      vi.stubEnv('PAYLOAD_SECRET', strong);
+      vi.stubEnv('VERCEL', '');
+      expect((await createCmsConfig({ storage: r2 })).logger).toBeUndefined();
+    }
+  );
 
   test('the logger option replaces ours', async () => {
     vi.stubEnv('NODE_ENV', 'production');
