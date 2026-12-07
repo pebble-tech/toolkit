@@ -1,5 +1,11 @@
 # @pebbletech/cms
 
+## 0.5.2
+
+### Patch Changes
+
+- 6f71236: On Vercel, Payload's logs are JSON lines and errors go to stderr, so Vercel shows them as errors. Pass `logger` to `createCmsConfig` to use your own.
+
 ## 0.5.1
 
 ### Patch Changes
