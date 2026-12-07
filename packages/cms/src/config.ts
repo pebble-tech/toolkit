@@ -6,6 +6,7 @@ import { APIError, buildConfig } from 'payload';
 import type { CollectionConfig, Config, GlobalConfig, PayloadHandler, Plugin, SanitizedConfig } from 'payload';
 import { validateMimeType } from 'payload/shared';
 
+import { createLevelSplitDestination } from './logger.js';
 import { MEDIA_SLUG, createMediaCollection } from './media.js';
 import { USERS_SLUG, createUsersCollection } from './users.js';
 
@@ -68,6 +69,11 @@ export interface CmsConfigOptions {
   plugins?: Plugin[];
   /** Merged over the admin settings this package sets (`user`, `importMap`). */
   admin?: Config['admin'];
+  /**
+   * Payload's `logger`, used as given. Default: Payload's own logger, except when `VERCEL` is set, where it is JSON
+   * lines with error and fatal on stderr and the rest on stdout.
+   */
+  logger?: Config['logger'];
 }
 
 function devOrTest(): boolean {
@@ -281,6 +287,11 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
       ...(options.collections ?? []),
     ],
     globals: options.globals,
+    ...(options.logger
+      ? { logger: options.logger }
+      : process.env.VERCEL
+        ? { logger: { options: { level: 'info' }, destination: createLevelSplitDestination() } }
+        : {}),
     editor: options.editor ?? lexicalEditor(),
     localization: { locales, defaultLocale: locales[0]!, fallback: true },
     // autoGenerate off: outside production Payload otherwise spawns `payload generate:types` on every start, which in a
