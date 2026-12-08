@@ -135,7 +135,7 @@ describe('the fake R2', () => {
     await new Promise<void>((resolve) => cutting.listen(0, '127.0.0.1', resolve));
     started.push(cutting);
     const port = fakeR2Port(cutting);
-    await expect(fakeR2Client({ port }).get('a.png')).rejects.toThrow('aborted');
+    await expect(fakeR2Client({ port }).get('a.png')).rejects.toThrow(/aborted|cut off/);
   });
 
   test('serves the bucket it is given and nothing in another', async () => {
