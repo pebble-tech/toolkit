@@ -1,0 +1,12 @@
+{
+  "$comment": "A fixture site.json for the site bootstrap tests: invented values, nothing real. Each site keeps its own copy and asserts its own Cloudflare account in its own test.",
+  "product": "pebbletech",
+  "apex": "pebbletech.my",
+  "repo": "pebble-tech/pebbletech-web",
+  "neonOrgId": "org-test",
+  "cloudflareAccountId": "acct-pinned",
+  "neonRegion": "aws-ap-southeast-1",
+  "firstAdminEmail": "admin@pebbletech.my",
+  "r2WritePermissionGroupId": "perm-r2-write",
+  "productionSiteDomains": [{ "hostname": "new.pebbletech.my", "zoneName": "pebbletech.my" }]
+}

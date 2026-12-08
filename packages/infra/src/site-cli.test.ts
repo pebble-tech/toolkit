@@ -1,0 +1,1179 @@
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import {
+  assertBootstrapHostname,
+  bootstrap,
+  mediaCacheRuleBody,
+  RELEASE_TAGS,
+  STAGES,
+  type SiteConfig,
+} from './site-bootstrap.js';
+
+// `pebble-infra site ...` as a consumer runs it: the compiled bin, from the site's directory, with neonctl, cf, gh and
+// pass-cli replaced by fakes (src/fakes, which the tarball does not hold) first on PATH. The package is compiled once
+// into a scratch directory inside the package, so node finds its dependencies, and so the build that package.test.ts
+// does into dist/ (rm -rf, then tsc) can never pull the bin out from under a run.
+const PACKAGE = path.resolve(import.meta.dirname, '..');
+const FAKES = path.join(import.meta.dirname, 'fakes');
+const cache = path.join(PACKAGE, 'node_modules', '.cache');
+// A run makes some seventy calls, each a fake CLI that is a node process: seconds, not milliseconds. Every test has its
+// own scratch directory and state, so the groups run side by side.
+vi.setConfig({ testTimeout: 90_000 });
+
+let built = '';
+let bin = '';
+beforeAll(() => {
+  mkdirSync(cache, { recursive: true });
+  built = mkdtempSync(path.join(cache, 'site-cli-test-'));
+  execFileSync(
+    path.join(PACKAGE, 'node_modules', '.bin', 'tsc'),
+    ['--project', 'tsconfig.build.json', '--outDir', built],
+    { cwd: PACKAGE, stdio: 'pipe' }
+  );
+  bin = path.join(built, 'bin.js');
+}, 120_000);
+afterAll(() => rmSync(built, { recursive: true, force: true }));
+
+// base-app's production tag rule (its docs/deployment.md): YYYYMMDD-NNN, one `[0-9]` per digit, since GitHub reads
+// the rule as a Ruby `File.fnmatch` glob, which has no repeat count.
+const RELEASE_TAG_GLOB = '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9]';
+
+// The fixture's account, which the fake cf signs in to by default. Each site asserts its own account in its own test.
+const PINNED_ACCOUNT = 'acct-pinned';
+const OTHER_ACCOUNT = 'acct-other';
+
+const CONFIG = JSON.parse(readFileSync(path.join(import.meta.dirname, 'fixtures', 'site.json'), 'utf8')) as SiteConfig;
+
+// The Neon org already holds other projects; bootstrap must never touch them.
+const OTHER_PROJECTS = [
+  { id: 'other-1', name: 'taishin-crm-prd' },
+  { id: 'other-2', name: 'base-app-monorepo-prd' },
+];
+
+type PassState = { folders: Record<string, unknown>[]; items: Record<string, unknown>[] };
+// A folder as pass-cli 2.7.0's `folder list --output json` prints it (checked on the Mac).
+const folder = (id: string, name: string, parent: string | null = null) => ({
+  id,
+  share_id: 'share-1',
+  parent_folder_id: parent,
+  content: { name },
+});
+// The vault's tree: a root folder, and the site's folder (PASS_FOLDER_ID below) under it.
+const TREE = [folder('fold-ip', 'Products'), folder('fold-pw', 'Site', 'fold-ip')];
+
+function harness(
+  opts: {
+    passCli?: boolean;
+    pass?: PassState;
+    env?: Record<string, string>;
+    config?: Partial<SiteConfig>;
+    dns?: { name: string; type: string; content: string }[];
+    environments?: Record<string, { id: number; name: string; type: string }[]>;
+    // The zone's cache-settings entrypoint ruleset: its rules, or null for none (default: exists, empty).
+    rules?: Record<string, unknown>[] | null;
+  } = {}
+) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'bootstrap-test-'));
+  const fakeBin = path.join(dir, 'bin');
+  mkdirSync(fakeBin);
+  for (const cli of ['neonctl', 'cf', 'gh', ...(opts.passCli === false ? [] : ['pass-cli'])])
+    symlinkSync(path.join(FAKES, 'site-cli.mjs'), path.join(fakeBin, cli));
+  const state = path.join(dir, 'state.json');
+  const log = path.join(dir, 'calls.jsonl');
+  const config = path.join(dir, 'site.json');
+  writeFileSync(
+    state,
+    JSON.stringify({
+      neon: { projects: OTHER_PROJECTS, branches: [] },
+      buckets: [],
+      domains: {},
+      dns: opts.dns ?? [],
+      ruleset:
+        opts.rules === null ? null : { id: 'rs-1', phase: 'http_request_cache_settings', rules: opts.rules ?? [] },
+      ...(opts.environments ? { environments: opts.environments } : {}),
+      secrets: {},
+      vars: { VERCEL_TEAM_ID: 'team_test' },
+      pass: opts.pass ?? { folders: TREE, items: [] },
+    })
+  );
+  writeFileSync(log, '');
+  writeFileSync(config, JSON.stringify({ ...CONFIG, ...opts.config }));
+  const runCommand = (command: 'bootstrap' | 'domains', env: Record<string, string>, ...extra: string[]) =>
+    spawnSync(process.execPath, [bin, 'site', command, '--config', config, ...extra], {
+      encoding: 'utf8',
+      cwd: dir,
+      env: {
+        ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'CLOUDFLARE_ACCOUNT_ID')),
+        // Only the fakes, node and the system shell: a real neonctl, cf, gh or pass-cli on this machine is never reached.
+        PATH: `${fakeBin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        FAKE_STATE: state,
+        FAKE_LOG: log,
+        // The run-time Proton Pass inputs; a test that needs them absent sets them to ''.
+        PASS_VAULT_NAME: 'Test Vault',
+        PASS_FOLDER_ID: 'fold-pw',
+        ...opts.env,
+        ...env,
+      },
+    });
+  const run = (...extra: string[]) => runCommand('bootstrap', {}, ...extra);
+  const runWith = (env: Record<string, string>, ...extra: string[]) => runCommand('bootstrap', env, ...extra);
+  const calls = () =>
+    readFileSync(log, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as { cli: string; args: string[]; stdin: string; cfAccount?: string });
+  const stateNow = () => readFileSync(state, 'utf8');
+  return { run, runWith, runCommand, calls, log, stateNow, dir, state, config };
+}
+
+// A call that changes something: Neon, GitHub (a set, or an API call with -X), Cloudflare, or a Proton Pass item.
+const isWrite = (c: { cli: string; args: string[] }) =>
+  (c.cli === 'neonctl' && ['create', 'rename'].includes(c.args[1] ?? '')) ||
+  (c.cli === 'gh' && (c.args[1] === 'set' || c.args.includes('-X'))) ||
+  (c.cli === 'cf' && /create|update/.test(c.args.join(' '))) ||
+  (c.cli === 'pass-cli' && c.args[1] === 'create');
+
+describe.concurrent('site bootstrap steps', () => {
+  it('creates everything on a fresh account, piping secrets into gh without printing them', () => {
+    const h = harness();
+    const res = h.run();
+    expect(res.status).toBe(0);
+    const calls = h.calls();
+    const line = (c: { cli: string; args: string[] }) => `${c.cli} ${c.args.join(' ')}`;
+    const all = calls.map(line);
+    expect(all).toContain(
+      'neonctl projects create --name pebbletech --org-id org-test --region-id aws-ap-southeast-1 --output json'
+    );
+    expect(all.some((l) => l.startsWith('neonctl branches rename br-main production'))).toBe(true);
+    expect(all.some((l) => l.startsWith('neonctl branches create --name staging'))).toBe(true);
+    // Every neonctl call names the org.
+    expect(calls.filter((c) => c.cli === 'neonctl').every((c) => c.args.includes('org-test'))).toBe(true);
+    expect(all).toContain('cf r2 buckets create --name pebbletech-media-stg --location-hint apac');
+    expect(all).toContain('cf r2 buckets create --name pebbletech-media --location-hint apac');
+    // No other project in the org is named in any call.
+    expect(all.some((l) => l.includes('other-1') || l.includes('other-2'))).toBe(false);
+    // DNS: the site's and the CMS's CNAMEs to Vercel, staging and production, and never the apex or www.
+    const dns = calls.filter((c) => c.cli === 'cf' && c.args[0] === 'dns' && c.args[2] === 'create');
+    expect(
+      dns.map((c) => JSON.parse(c.args[c.args.indexOf('--body') + 1] ?? '{}') as { name: string; content: string })
+    ).toEqual(
+      [
+        'cms-pebbletech-stg.pebbletech.my',
+        'site-pebbletech-stg.pebbletech.my',
+        'cms-pebbletech.pebbletech.my',
+        'new.pebbletech.my',
+      ].map((name) => ({ type: 'CNAME', name, content: 'cname.vercel-dns.com', proxied: false, ttl: 1 }))
+    );
+    expect(
+      calls
+        .filter((c) => c.cli === 'cf' && c.args[0] === 'dns' && c.args[2] === 'list')
+        .map((c) => c.args[c.args.indexOf('--name') + 1])
+    ).toEqual([
+      'cms-pebbletech-stg.pebbletech.my',
+      'site-pebbletech-stg.pebbletech.my',
+      'cms-pebbletech.pebbletech.my',
+      'new.pebbletech.my',
+    ]);
+    // Four environments, each taking deployments from main only, production also from release tags.
+    const environments = JSON.parse(h.stateNow()).environments as Record<string, { name: string; type: string }[]>;
+    const policies = Object.fromEntries(
+      Object.entries(environments).map(([env, list]) => [env, list.map(({ name, type }) => ({ name, type }))])
+    );
+    expect(policies).toEqual({
+      staging: [{ name: 'main', type: 'branch' }],
+      production: [
+        { name: 'main', type: 'branch' },
+        { name: RELEASE_TAG_GLOB, type: 'tag' },
+      ],
+      'preview-marketing': [{ name: 'main', type: 'branch' }],
+      'staging-marketing': [{ name: 'main', type: 'branch' }],
+    });
+    // No Cloudflare token is minted for the repo: the only token is each bucket's R2 key.
+    const tokens = calls.filter((c) => c.cli === 'cf' && c.args.slice(0, 3).join(' ') === 'accounts tokens create');
+    expect(tokens.map((c) => c.args[c.args.indexOf('--name') + 1])).toEqual([
+      'pebbletech-media-stg-cms',
+      'pebbletech-media-cms',
+    ]);
+    // Secret values reach gh on stdin, and never the output.
+    const secrets = calls.filter((c) => c.cli === 'gh' && c.args[1] === 'set' && c.args[0] === 'secret');
+    expect(secrets.map((c) => `${c.args[4]}:${c.args[2]}`).sort()).toEqual(
+      [
+        'production:FIRST_ADMIN_PASSWORD',
+        'production:PG_ADMIN_URL',
+        'production:R2_ACCESS_KEY_ID',
+        'production:R2_SECRET_ACCESS_KEY',
+        'staging:FIRST_ADMIN_PASSWORD',
+        'staging:PG_ADMIN_URL',
+        'staging:R2_ACCESS_KEY_ID',
+        'staging:R2_SECRET_ACCESS_KEY',
+      ].sort()
+    );
+    expect(secrets.every((c) => c.stdin.length > 0 && !c.args.some((a) => a.includes('SECRET-')))).toBe(true);
+    // R2's S3 secret is the SHA-256 hex of the bucket token's value.
+    const r2Secret = secrets.find((c) => c.args[2] === 'R2_SECRET_ACCESS_KEY' && c.args[4] === 'staging');
+    expect(r2Secret?.stdin).toBe(createHash('sha256').update('SECRET-R2-pebbletech-media-stg-cms').digest('hex'));
+    const printed = res.stdout + res.stderr;
+    expect(printed).not.toMatch(/SECRET-PG|SECRET-R2/);
+    for (const c of secrets) expect(printed).not.toContain(c.stdin.trim());
+  });
+
+  it('changes nothing on a second run', () => {
+    const h = harness();
+    expect(h.run().status).toBe(0);
+    const first = h.calls().length;
+    expect(h.run().status).toBe(0);
+    const second = h.calls().slice(first);
+    const creates = second.filter(
+      (c) =>
+        c.args.includes('create') ||
+        c.args.includes('rename') ||
+        (c.args.includes('add') && c.cli === 'cf') ||
+        (c.cli === 'gh' && c.args[0] === 'secret' && c.args[1] === 'set')
+    );
+    expect(creates).toEqual([]);
+  });
+});
+
+describe.concurrent('the environments', () => {
+  it('removes a broader deployment policy an environment already had, keeping only main', () => {
+    // Three policies: the broad one sits on the fake's second page.
+    const h = harness({
+      environments: {
+        staging: [
+          { id: 900, name: 'main', type: 'branch' },
+          { id: 901, name: 'release/*', type: 'branch' },
+          { id: 902, name: '*', type: 'branch' },
+        ],
+      },
+    });
+    expect(h.run().status).toBe(0);
+    const staging = (JSON.parse(h.stateNow()).environments as Record<string, { name: string }[]>).staging;
+    expect(staging!.map((p) => p.name)).toEqual(['main']);
+  });
+});
+
+describe.concurrent('the release tags', () => {
+  it('takes only a dated tag, as GitHub matches the glob', () => {
+    // Enough of File.fnmatch for this glob: a bracket is one character of its set, `*` any run, the rest literal.
+    const glob = new RegExp(
+      `^${RELEASE_TAGS.replace(/\[[^\]]+\]|\*|[^[*]/g, (t) => (t === '*' ? '.*' : t.startsWith('[') ? t : `\\${t}`))}$`
+    );
+    expect(
+      ['20261127-001', 'v1', '2026-1-1', '20261127-0012', '20261127', '1'].filter((tag) => glob.test(tag))
+    ).toEqual(['20261127-001']);
+  });
+
+  it('replaces the old any-digit tag policy with the dated one', () => {
+    const h = harness({
+      environments: {
+        production: [
+          { id: 910, name: 'main', type: 'branch' },
+          { id: 911, name: '[0-9]*', type: 'tag' },
+        ],
+      },
+    });
+    expect(h.run().status).toBe(0);
+    const production = (JSON.parse(h.stateNow()).environments as Record<string, { name: string; type: string }[]>)
+      .production;
+    expect(production!.map(({ name, type }) => ({ name, type }))).toEqual([
+      { name: 'main', type: 'branch' },
+      { name: RELEASE_TAG_GLOB, type: 'tag' },
+    ]);
+    // The dated policy is made before the old one goes, so production always takes some release tag meanwhile.
+    const calls = h.calls().map((c) => c.args.join(' '));
+    const created = calls.findIndex((a) => a.includes('-X POST') && a.includes(`name=${RELEASE_TAG_GLOB}`));
+    const deleted = calls.findIndex((a) => a.includes('-X DELETE') && a.endsWith('/deployment-branch-policies/911'));
+    expect([created >= 0, deleted >= 0, created < deleted]).toEqual([true, true, true]);
+  });
+});
+
+describe.concurrent('the environment list', () => {
+  it('stops, writing nothing, when a page has no environments list', () => {
+    const h = harness();
+    expect(h.run().status).toBe(0);
+    const first = h.calls().length;
+    // A rerun whose listing comes back in another shape must not read as a first run (which would mint again).
+    const res = h.runWith({ FAKE_GH_ENVS_SHAPE: 'bad' });
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('gh environments: expected each page to hold an environments list');
+    expect(h.calls().slice(first).filter(isWrite)).toEqual([]);
+  });
+});
+
+describe.concurrent('the media domains', () => {
+  const domainCreates = (calls: { cli: string; args: string[] }[]) =>
+    calls.filter((c) => c.cli === 'cf' && c.args.slice(0, 5).join(' ') === 'r2 buckets domains custom create');
+
+  it('reuses a media domain its bucket already has, and creates none on a rerun', () => {
+    const h = harness();
+    expect(h.run().status).toBe(0);
+    expect(domainCreates(h.calls())).toHaveLength(2);
+    const first = h.calls().length;
+    const again = h.run();
+    expect(again.stderr).not.toContain('Domain already in use');
+    expect(again.status).toBe(0);
+    expect(domainCreates(h.calls().slice(first))).toEqual([]);
+  });
+
+  it('stops when the domain list cannot be read, and creates no domain', () => {
+    const h = harness({ env: { FAKE_CF_DOMAINS_FAIL: '1' } });
+    const res = h.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('Authentication error');
+    expect(domainCreates(h.calls())).toEqual([]);
+  });
+});
+
+describe.concurrent('the site and CMS records', () => {
+  it('stops when a site or CMS hostname holds a record that is not its CNAME to Vercel', () => {
+    const h = harness({ dns: [{ name: 'site-pebbletech-stg.pebbletech.my', type: 'A', content: '192.0.2.1' }] });
+    const res = h.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('site-pebbletech-stg.pebbletech.my already has a A record');
+    // The record it did not make is left as it is: nothing is created over it, nothing deleted.
+    const writes = h.calls().filter((c) => c.cli === 'cf' && c.args[0] === 'dns' && c.args[2] !== 'list');
+    expect(writes.filter((c) => c.args.join(' ').includes('site-pebbletech-stg') || c.args[2] === 'delete')).toEqual(
+      []
+    );
+  });
+
+  it('makes only the records that are missing, keeping the CNAMEs an earlier run made', () => {
+    const cname = (name: string) => ({ name, type: 'CNAME', content: 'cname.vercel-dns.com' });
+    const h = harness({ dns: [cname('cms-pebbletech-stg.pebbletech.my'), cname('new.pebbletech.my')] });
+    expect(h.run().status).toBe(0);
+    const made = h
+      .calls()
+      .filter((c) => c.cli === 'cf' && c.args[2] === 'create' && c.args[0] === 'dns')
+      .map((c) => (JSON.parse(c.args[c.args.indexOf('--body') + 1]!) as { name: string }).name);
+    expect(made).toEqual(['site-pebbletech-stg.pebbletech.my', 'cms-pebbletech.pebbletech.my']);
+  });
+
+  it.each([['pebbletech.my'], ['www.pebbletech.my']])('refuses %s as a production site hostname', (hostname) => {
+    const h = harness({ config: { productionSiteDomains: [{ hostname, zoneName: 'pebbletech.my' }] } });
+    const res = h.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain(`site.json names ${hostname}: no code here makes DNS for the apex or www`);
+  });
+
+  it('makes no record and reads none for a production hostname marked dns: false (its records are hand-made)', () => {
+    const h = harness({
+      config: {
+        productionSiteDomains: [
+          { hostname: 'www.pebbletech.my', zoneName: 'pebbletech.my', dns: false },
+          { hostname: 'pebbletech.my', zoneName: 'pebbletech.my', dns: false, redirectTo: 'www.pebbletech.my' },
+          { hostname: 'new.pebbletech.my', zoneName: 'pebbletech.my', redirectTo: 'www.pebbletech.my' },
+        ],
+      },
+    });
+    expect(h.run().status).toBe(0);
+    const dns = h.calls().filter((c) => c.cli === 'cf' && c.args[0] === 'dns');
+    const name = (c: { args: string[] }) =>
+      c.args[2] === 'create'
+        ? (JSON.parse(c.args[c.args.indexOf('--body') + 1]!) as { name: string }).name
+        : c.args[c.args.indexOf('--name') + 1];
+    expect(dns.map(name).filter((n) => n === 'pebbletech.my' || n === 'www.pebbletech.my')).toEqual([]);
+    expect(dns.filter((c) => c.args[2] === 'create').map(name)).toEqual([
+      'cms-pebbletech-stg.pebbletech.my',
+      'site-pebbletech-stg.pebbletech.my',
+      'cms-pebbletech.pebbletech.my',
+      'new.pebbletech.my',
+    ]);
+  });
+});
+
+describe.concurrent('bootstrap --dry-run', () => {
+  it('runs the reads, passes --dry-run to cf, runs no neonctl or gh change and writes no secret', () => {
+    const h = harness();
+    const before = h.stateNow();
+    const res = h.run('--dry-run');
+    expect(res.status).toBe(0);
+    expect(h.stateNow()).toBe(before);
+    const calls = h.calls();
+    const changes = calls.filter(
+      (c) =>
+        (c.cli === 'neonctl' && ['create', 'rename'].includes(c.args[1] ?? '')) ||
+        // Reads (gh api with no -X) run; every other gh call but a secret listing is a change.
+        (c.cli === 'gh' && c.args[0] !== 'secret' && !(c.args[0] === 'api' && !c.args.includes('-X'))) ||
+        (c.cli === 'gh' && c.args[1] === 'set')
+    );
+    expect(changes).toEqual([]);
+    const cfChanges = calls.filter((c) => c.cli === 'cf' && /create|update/.test(c.args.join(' ')));
+    expect(cfChanges.length).toBeGreaterThan(0);
+    // Ruleset writes get --validate-only instead (cf sends the rule to Cloudflare to check it, and saves nothing).
+    expect(cfChanges.every((c) => c.args.includes('--dry-run') || c.args.includes('--validate-only'))).toBe(true);
+    expect(res.stdout).toContain('(dry run, not run) $ neonctl projects create --name pebbletech');
+    expect(res.stdout + res.stderr).not.toMatch(/SECRET-/);
+  });
+});
+
+describe.concurrent('the media hosts cache rule', () => {
+  const RULE = mediaCacheRuleBody(CONFIG);
+  const rulesetCalls = (h: ReturnType<typeof harness>) =>
+    h.calls().filter((c) => c.cli === 'cf' && c.args[0] === 'rulesets');
+  const writes = (h: ReturnType<typeof harness>) =>
+    rulesetCalls(h).filter((c) => c.args[1] === 'rules' || (c.args[1] === 'entrypoint' && c.args[2] === 'update'));
+  const rulesNow = (h: ReturnType<typeof harness>) =>
+    (JSON.parse(h.stateNow()) as { ruleset: { rules: Record<string, unknown>[] } }).ruleset.rules;
+  // Another product's rule, as the API returns it (with its own id, version and ref).
+  const OTHER = {
+    id: 'rule-other',
+    version: '3',
+    ref: 'media-cache-bfa',
+    description: 'Media hosts of bfa',
+    expression: '(http.host in {"media-bfa.pebbletech.my"})',
+    action: 'set_cache_settings',
+    enabled: true,
+    action_parameters: { cache: true },
+  };
+
+  it('names both media hosts exactly, no wildcard, and no override for a 200', () => {
+    expect(RULE.expression).toBe(
+      '(http.host in {"media-pebbletech-stg.pebbletech.my" "media-pebbletech.pebbletech.my"})'
+    );
+    expect(RULE.ref).toBe('media-cache-pebbletech');
+    expect(RULE.action_parameters.edge_ttl.status_code_ttl).toEqual([
+      { status_code: 403, value: -1 },
+      { status_code: 404, value: -1 },
+      { status_code: 410, value: -1 },
+    ]);
+    expect(RULE.action_parameters.edge_ttl.mode).toBe('respect_origin');
+    expect(RULE.action_parameters.browser_ttl).toEqual({ mode: 'respect_origin' });
+  });
+
+  it('adds the rule to an empty ruleset with one single-rule create, never replacing the ruleset', () => {
+    const h = harness();
+    expect(h.run().status).toBe(0);
+    const w = writes(h);
+    expect(w.map((c) => c.args.slice(0, 4))).toEqual([['rulesets', 'rules', 'create', 'rs-1']]);
+    expect(JSON.parse(w[0]!.args[w[0]!.args.indexOf('--body') + 1]!)).toEqual(RULE);
+    expect(rulesNow(h)).toHaveLength(1);
+    expect(rulesNow(h)[0]).toMatchObject({ ref: 'media-cache-pebbletech' });
+  });
+
+  it("leaves another product's rule byte-identical and adds only this product's", () => {
+    const h = harness({ rules: [OTHER] });
+    expect(h.run().status).toBe(0);
+    expect(JSON.stringify(rulesNow(h)[0])).toBe(JSON.stringify(OTHER));
+    expect(rulesNow(h)).toHaveLength(2);
+    expect(writes(h).map((c) => c.args[2])).toEqual(['create']);
+  });
+
+  it('makes no call that writes when the ruleset already holds this exact rule', () => {
+    const h = harness({ rules: [{ id: 'rule-mine', version: '9', last_updated: 'x', ...RULE }] });
+    const before = JSON.stringify(rulesNow(h));
+    expect(h.run().status).toBe(0);
+    expect(writes(h)).toEqual([]);
+    expect(JSON.stringify(rulesNow(h))).toBe(before);
+  });
+
+  it("updates only this product's rule, by id, when it differs", () => {
+    const stale = {
+      id: 'rule-mine',
+      version: '2',
+      ...RULE,
+      expression: '(http.host in {"media-pebbletech.pebbletech.my"})',
+    };
+    const h = harness({ rules: [OTHER, stale] });
+    expect(h.run().status).toBe(0);
+    const w = writes(h);
+    expect(w.map((c) => c.args.slice(0, 6))).toEqual([
+      ['rulesets', 'rules', 'update', 'rule-mine', '--ruleset-id', 'rs-1'],
+    ]);
+    expect(JSON.stringify(rulesNow(h)[0])).toBe(JSON.stringify(OTHER));
+    expect(rulesNow(h)[1]).toMatchObject({ id: 'rule-mine', expression: RULE.expression });
+    expect(rulesNow(h)).toHaveLength(2);
+  });
+
+  it('treats a disabled copy of the rule as different and re-enables it', () => {
+    const h = harness({ rules: [{ id: 'rule-mine', ...RULE, enabled: false }] });
+    expect(h.run().status).toBe(0);
+    expect(writes(h).map((c) => c.args[2])).toEqual(['update']);
+    expect(rulesNow(h)[0]).toMatchObject({ enabled: true });
+  });
+
+  it('stops without writing when the entrypoint ruleset cannot be read or does not exist', () => {
+    const h = harness({ rules: null });
+    const res = h.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('cache-settings ruleset must exist');
+    expect(writes(h)).toEqual([]);
+  });
+
+  it('in a dry run prints the exact rule, asks Cloudflare to validate it (--validate-only) and changes nothing', () => {
+    const h = harness({ rules: [OTHER] });
+    const before = h.stateNow();
+    const res = h.run('--dry-run');
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain(JSON.stringify(RULE));
+    expect(h.stateNow()).toBe(before);
+    const w = writes(h);
+    expect(w).toHaveLength(1);
+    // --validate-only replaces --dry-run here: --dry-run sends nothing, so Cloudflare would never check the plan.
+    expect(w[0]!.args).toContain('--validate-only');
+    expect(w[0]!.args).not.toContain('--dry-run');
+  });
+
+  it('validates a changed rule in a dry run with --validate-only, and a real run passes neither flag', () => {
+    const stale = { id: 'rule-mine', ...RULE, description: 'old' };
+    const dry = harness({ rules: [stale] });
+    expect(dry.run('--dry-run').status).toBe(0);
+    expect(
+      writes(dry).map((c) => [c.args[2], c.args.includes('--validate-only'), c.args.includes('--dry-run')])
+    ).toEqual([['update', true, false]]);
+    const real = harness({ rules: [stale] });
+    expect(real.run().status).toBe(0);
+    for (const c of writes(real)) {
+      expect(c.args).not.toContain('--validate-only');
+      expect(c.args).not.toContain('--dry-run');
+    }
+  });
+
+  it('uses the real cf command names: entrypoint get to read, rules update with --ruleset-id', () => {
+    const h = harness({ rules: [{ id: 'rule-mine', ...RULE, description: 'old' }] });
+    expect(h.run().status).toBe(0);
+    const calls = rulesetCalls(h).map((c) => c.args.slice(0, 3).join(' '));
+    expect(calls).toEqual(['rulesets entrypoint get', 'rulesets rules update']);
+    expect(rulesetCalls(h)[0]!.args.slice(3)).toEqual(['http_request_cache_settings', '-z', 'zone-1']);
+    expect(rulesetCalls(h)[1]!.args.slice(3, 8)).toEqual(['rule-mine', '--ruleset-id', 'rs-1', '-z', 'zone-1']);
+  });
+
+  it('the fake cf refuses the old names (phases get, rules edit) and the whole-ruleset PUT, so a regression fails', () => {
+    const h = harness();
+    const cf = path.join(h.dir, 'bin', 'cf');
+    for (const argv of [
+      ['rulesets', 'phases', 'get', 'http_request_cache_settings', '-z', 'zone-1'],
+      ['rulesets', 'rules', 'edit', 'rs-1', 'rule-1', '-z', 'zone-1', '--body', '{}'],
+      ['rulesets', 'entrypoint', 'update', 'http_request_cache_settings', '-z', 'zone-1'],
+    ]) {
+      const res = spawnSync(process.execPath, [cf, ...argv], {
+        encoding: 'utf8',
+        env: { ...process.env, FAKE_STATE: h.state, FAKE_LOG: h.log },
+      });
+      expect([argv.join(' '), res.status === 0]).toEqual([argv.join(' '), false]);
+    }
+  });
+});
+
+describe.concurrent('the first admin password in Proton Pass', () => {
+  type Call = { cli: string; args: string[]; stdin: string };
+  const secretSets = (calls: Call[], name: string) =>
+    calls.filter((c) => c.cli === 'gh' && c.args[0] === 'secret' && c.args[1] === 'set' && c.args[2] === name);
+  const passOf = (h: ReturnType<typeof harness>) => (JSON.parse(h.stateNow()) as { pass: PassState }).pass;
+  const creates = (calls: Call[]) =>
+    calls.filter((c) => c.cli === 'pass-cli' && c.args[0] === 'item' && c.args[1] === 'create');
+
+  it('creates one login per stage in the configured folder, then the GitHub secret, with the password only on stdin', () => {
+    const h = harness();
+    const res = h.run();
+    expect(res.status).toBe(0);
+    const pass = passOf(h);
+    expect(pass.folders).toEqual(TREE);
+    expect(pass.items.map((i) => [i.title, i.folder_id, i.email, (i.urls as string[])[0]])).toEqual([
+      [
+        'CMS Pebbletech Staging Admin',
+        'fold-pw',
+        'admin@pebbletech.my',
+        'https://cms-pebbletech-stg.pebbletech.my/admin',
+      ],
+      [
+        'CMS Pebbletech Production Admin',
+        'fold-pw',
+        'admin@pebbletech.my',
+        'https://cms-pebbletech.pebbletech.my/admin',
+      ],
+    ]);
+    const calls = h.calls();
+    const sets = secretSets(calls, 'FIRST_ADMIN_PASSWORD');
+    expect(sets.map((c) => c.stdin)).toEqual(pass.items.map((i) => i.password));
+    // Proton first: each stage's item is created before its GitHub secret.
+    const index = (c: Call) => calls.indexOf(c);
+    const [stagingCreate, productionCreate] = creates(calls) as [Call, Call];
+    expect(index(stagingCreate)).toBeLessThan(index(sets[0] as Call));
+    expect(index(productionCreate)).toBeLessThan(index(sets[1] as Call));
+    const printed = res.stdout + res.stderr;
+    for (const { password } of pass.items as { password: string }[]) {
+      expect(calls.some((c) => c.args.some((a) => a.includes(password)))).toBe(false);
+      expect(printed).not.toContain(password);
+    }
+  });
+
+  it('with both inputs, checks the folder in the given vault before any write, and never makes a folder', () => {
+    const h = harness();
+    expect(h.run().status).toBe(0);
+    const calls = h.calls();
+    const check = calls.findIndex((c) => c.cli === 'pass-cli');
+    expect(calls[check]).toMatchObject({
+      cli: 'pass-cli',
+      args: ['folder', 'list', '--output', 'json', '--vault-name', 'Test Vault'],
+    });
+    expect(calls.slice(0, check).filter(isWrite)).toEqual([]);
+    expect(calls.filter((c) => c.cli === 'pass-cli' && c.args[0] === 'folder' && c.args[1] !== 'list')).toEqual([]);
+    // The item is created in that folder, its template on stdin.
+    const create = calls.find((c) => c.cli === 'pass-cli' && c.args[0] === 'item')!;
+    expect(calls.filter((c) => c.cli === 'pass-cli' && c.args[1] === 'create').map((c) => c.args)).toEqual(
+      Array(2).fill([
+        'item',
+        'create',
+        'login',
+        '--folder-id',
+        'fold-pw',
+        '--from-template',
+        '-',
+        '--vault-name',
+        'Test Vault',
+      ])
+    );
+    expect(create).toBeDefined();
+  });
+
+  it('refuses a folder id the vault does not have before any write: no secret, Neon, R2, DNS or item', () => {
+    const h = harness({ env: { PASS_FOLDER_ID: 'fold-gone' } });
+    const res = h.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('Proton Pass has no folder with the id fold-gone in the "Test Vault" vault');
+    expect(h.calls().filter(isWrite)).toEqual([]);
+  });
+
+  it.each([
+    ['neither input', { PASS_VAULT_NAME: '', PASS_FOLDER_ID: '' }],
+    ['no folder id', { PASS_FOLDER_ID: '' }],
+    ['no vault name', { PASS_VAULT_NAME: '' }],
+  ])('with a login to mint and %s, stops before any write, naming both inputs', (_, env) => {
+    const h = harness({ env });
+    const res = h.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('PASS_VAULT_NAME and PASS_FOLDER_ID');
+    expect(res.stderr).toContain('pass-cli folder list --output json --vault-name');
+    expect(h.calls().filter(isWrite)).toEqual([]);
+    expect(h.calls().filter((c) => c.cli === 'pass-cli')).toEqual([]);
+  });
+
+  it('with nothing to mint, runs without the inputs and calls no pass-cli', () => {
+    // The first run mints both logins; a later run on the same repo has both secrets, so it needs no inputs.
+    const h = harness();
+    expect(h.run().status).toBe(0);
+    const first = h.calls().length;
+    const without = h.runWith({ PASS_VAULT_NAME: '', PASS_FOLDER_ID: '' });
+    expect(without.stderr).toBe('');
+    expect(without.status).toBe(0);
+    expect(
+      h
+        .calls()
+        .slice(first)
+        .filter((c) => c.cli === 'pass-cli')
+    ).toEqual([]);
+  });
+
+  it('in a dry run, says which stages would mint and whether the inputs are given', () => {
+    const missing = harness({ env: { PASS_VAULT_NAME: '', PASS_FOLDER_ID: '' } }).run('--dry-run');
+    expect(missing.status).toBe(0);
+    expect(missing.stdout).toContain('first admin login to mint for: staging, production');
+    expect(missing.stdout).toContain('PASS_VAULT_NAME and PASS_FOLDER_ID are not both set: the real run stops here');
+    const given = harness().run('--dry-run');
+    expect(given.status).toBe(0);
+    expect(given.stdout).toContain('first admin login to mint for: staging, production');
+    expect(given.stdout).toContain('PASS_VAULT_NAME and PASS_FOLDER_ID are set');
+  });
+
+  it('refuses a site.json that still names passFolderId, saying where it went', () => {
+    const h = harness({ config: { passFolderId: 'fold-pw' } as Partial<SiteConfig> });
+    const res = h.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('site.json passFolderId is no longer read');
+    expect(h.calls()).toEqual([]);
+  });
+
+  it('creates no login on a second run', () => {
+    const h = harness();
+    expect(h.run().status).toBe(0);
+    const first = h.calls().length;
+    expect(h.run().status).toBe(0);
+    expect(creates(h.calls().slice(first))).toEqual([]);
+    expect(passOf(h).items).toHaveLength(2);
+  });
+
+  it('writes no GitHub secret when Proton Pass refuses the item', () => {
+    const h = harness({ env: { FAKE_PASS_FAIL: '1' } });
+    expect(h.run().status).not.toBe(0);
+    expect(secretSets(h.calls(), 'FIRST_ADMIN_PASSWORD')).toEqual([]);
+  });
+
+  it('skips a stage whose item and secret exist, and mints nothing on a rerun', () => {
+    const h = harness();
+    expect(h.run().status).toBe(0);
+    const first = h.calls().length;
+    expect(h.run().status).toBe(0);
+    const again = h.calls().slice(first);
+    expect(creates(again)).toEqual([]);
+    expect(again.filter((c) => c.cli === 'pass-cli' && c.args[1] === 'create')).toEqual([]);
+    expect(secretSets(again, 'FIRST_ADMIN_PASSWORD')).toEqual([]);
+  });
+
+  it('stops, minting nothing, when Proton has the item but GitHub has no secret', () => {
+    const h = harness({
+      pass: {
+        folders: TREE,
+        items: [{ id: 'item-1', folder_id: 'fold-pw', title: 'CMS Pebbletech Staging Admin' }],
+      },
+    });
+    const res = h.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('does not read passwords back');
+    expect(creates(h.calls())).toEqual([]);
+    expect(secretSets(h.calls(), 'FIRST_ADMIN_PASSWORD')).toEqual([]);
+  });
+
+  it('in a dry run runs only pass-cli reads and writes no password', () => {
+    const h = harness();
+    const before = h.stateNow();
+    const res = h.run('--dry-run');
+    expect(res.status).toBe(0);
+    expect(h.stateNow()).toBe(before);
+    expect(
+      h
+        .calls()
+        .filter((c) => c.cli === 'pass-cli')
+        .map((c) => c.args.slice(0, 2).join(' '))
+    ).toEqual(['folder list', 'item list', 'item list']);
+    expect(res.stdout).toContain('would create the login "CMS Pebbletech Staging Admin"');
+  });
+
+  it('without pass-cli, stops before writing anything', () => {
+    const h = harness({ passCli: false });
+    const res = h.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('pass-cli is not on PATH');
+    expect(h.calls().filter(isWrite)).toEqual([]);
+  });
+});
+
+describe.concurrent('the Cloudflare account pin', () => {
+  it('runs with a login that sees both accounts, and every cf call is pinned to the account site.json names', () => {
+    const h = harness({ env: { FAKE_CF_ACCOUNT: `${OTHER_ACCOUNT},${PINNED_ACCOUNT}` } });
+    expect(h.run().status).toBe(0);
+    const cf = h.calls().filter((c) => c.cli === 'cf');
+    expect(cf.some((c) => c.args[0] === 'r2')).toBe(true);
+    expect(cf.some((c) => c.args[0] === 'accounts' && c.args[1] === 'tokens')).toBe(true);
+    expect(cf.filter((c) => c.cfAccount !== PINNED_ACCOUNT)).toEqual([]);
+  });
+
+  it('refuses an inherited CLOUDFLARE_ACCOUNT_ID that is not the pinned one, writing nothing', () => {
+    const h = harness({
+      env: { FAKE_CF_ACCOUNT: `${OTHER_ACCOUNT},${PINNED_ACCOUNT}`, CLOUDFLARE_ACCOUNT_ID: OTHER_ACCOUNT },
+    });
+    const res = h.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('CLOUDFLARE_ACCOUNT_ID');
+    expect(h.calls()).toEqual([]);
+  });
+
+  it('refuses a zone that belongs to another account', () => {
+    const h = harness({ env: { FAKE_CF_ZONE_ACCOUNT: OTHER_ACCOUNT } });
+    const res = h.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('belongs to another Cloudflare account');
+    expect(h.calls().filter((c) => c.args.includes('create'))).toEqual([]);
+  });
+
+  it('refuses to run when cf resolves another account than the pinned one, before any write', () => {
+    const h = harness({ env: { FAKE_CF_ACCOUNT: OTHER_ACCOUNT } });
+    const res = h.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain(`not signed in to the Cloudflare account ${PINNED_ACCOUNT}`);
+    const writes = h
+      .calls()
+      .filter((c) => c.cli !== 'cf' || !['list', 'get'].includes(c.args.filter((a) => !a.startsWith('-')).at(-1)!));
+    expect(writes.map((c) => `${c.cli} ${c.args.slice(0, 2).join(' ')}`)).toEqual([]);
+  });
+
+  it('refuses a leftover passFolderId before running anything', () => {
+    const leftover = { ...CONFIG, passFolderId: 'fold-pw' } as SiteConfig;
+    const calls: string[] = [];
+    const sh = { dryRun: false, run: (cmd: string) => (calls.push(cmd), { status: 0, stdout: '[]' }) };
+    expect(() => bootstrap(leftover, sh, () => {})).toThrow(/passFolderId is no longer read/);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe.concurrent('the shape of gh and pass-cli output', () => {
+  it('stops, changing no deployment policy, when branch_policies is not a list', () => {
+    const bad = harness({ environments: { staging: [{ id: 900, name: '*', type: 'branch' }] } });
+    const stopped = bad.runWith({ FAKE_GH_POLICIES_SHAPE: 'bad' });
+    expect(stopped.status).toBe(1);
+    expect(stopped.stderr).toContain('gh deployment-branch-policies: page 0 has no "branch_policies" array');
+    expect(stopped.stderr).not.toContain('SECRET_VALUE');
+    // The broader policy was neither kept by guessing nor deleted: no policy call at all.
+    expect(bad.calls().filter((c) => c.cli === 'gh' && c.args.some((a) => a === 'POST' || a === 'DELETE'))).toEqual([]);
+  });
+
+  it('stops before minting a login when pass-cli lists the items in another shape', () => {
+    const h = harness();
+    const res = h.runWith({ FAKE_PASS_ITEMS_SHAPE: 'bad' });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('pass-cli item list: expected a JSON array or {"items": [...]}, found an object');
+    expect(h.calls().filter((c) => c.cli === 'pass-cli' && c.args[1] === 'create')).toEqual([]);
+    expect(h.calls().filter((c) => c.args[0] === 'secret' && c.args[2] === 'FIRST_ADMIN_PASSWORD')).toEqual([]);
+  });
+
+  it('stops, minting nothing, when a login of the stage title is listed with no folder it can read', () => {
+    const h = harness({ pass: { folders: TREE, items: [{ id: 'item-1', title: 'CMS Pebbletech Staging Admin' }] } });
+    const res = h.run();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('"CMS Pebbletech Staging Admin" is listed with no folder id');
+    expect(h.calls().filter((c) => isWrite(c) && c.cli === 'pass-cli')).toEqual([]);
+  });
+
+  it('never prints a password pass-cli lists, even when it stops on the list', () => {
+    const items = [{ id: 'item-1', folder_id: 'fold-pw', password: 'SECRET-LISTED-PASSWORD' }];
+    const h = harness({ pass: { folders: TREE, items } });
+    const res = h.run();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('pass-cli item list: item 0 has no title');
+    expect(res.stdout + res.stderr).not.toContain('SECRET-LISTED-PASSWORD');
+  });
+});
+
+describe.concurrent('finding site.json', () => {
+  // A site checkout: <repo>/infra/bootstrap/site.json, and the working directory somewhere inside it.
+  function checkout(product = CONFIG.product) {
+    const repo = mkdtempSync(path.join(tmpdir(), 'bootstrap-repo-'));
+    mkdirSync(path.join(repo, 'infra', 'bootstrap'), { recursive: true });
+    mkdirSync(path.join(repo, 'apps', 'cms'), { recursive: true });
+    writeFileSync(path.join(repo, 'infra', 'bootstrap', 'site.json'), JSON.stringify({ ...CONFIG, product }));
+    return repo;
+  }
+  // Runs the bin with the fakes on PATH, from `cwd`, and no --config unless given.
+  function runIn(cwd: string, ...args: string[]) {
+    const h = harness();
+    const res = spawnSync(process.execPath, [bin, 'site', 'bootstrap', '--dry-run', ...args], {
+      encoding: 'utf8',
+      cwd,
+      env: {
+        PATH: `${path.join(h.dir, 'bin')}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        FAKE_STATE: h.state,
+        FAKE_LOG: h.log,
+        PASS_VAULT_NAME: 'Test Vault',
+        PASS_FOLDER_ID: 'fold-pw',
+      },
+    });
+    return { res, h };
+  }
+
+  it('reads infra/bootstrap/site.json from the working directory, or the nearest parent that has one', () => {
+    const repo = checkout('fromrepo');
+    for (const cwd of [repo, path.join(repo, 'infra'), path.join(repo, 'apps', 'cms')]) {
+      const { res } = runIn(cwd);
+      expect([cwd, res.status, res.stdout.includes('neonctl projects create --name fromrepo')]).toEqual([cwd, 0, true]);
+    }
+  });
+
+  it('takes --config over the site.json it would find, resolved from the working directory', () => {
+    const repo = checkout('fromrepo');
+    writeFileSync(path.join(repo, 'apps', 'other.json'), JSON.stringify({ ...CONFIG, product: 'elsewhere' }));
+    const { res } = runIn(path.join(repo, 'apps'), '--config', 'other.json');
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('neonctl projects create --name elsewhere');
+    expect(res.stdout).not.toContain('--name fromrepo');
+  });
+
+  it('stops, naming --config, when no site.json is found', () => {
+    const empty = mkdtempSync(path.join(tmpdir(), 'bootstrap-empty-'));
+    const { res, h } = runIn(empty);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('no infra/bootstrap/site.json in');
+    expect(res.stderr).toContain('--config');
+    expect(h.calls()).toEqual([]);
+  });
+
+  it('stops when --config names a file that is not there', () => {
+    const { res, h } = runIn(mkdtempSync(path.join(tmpdir(), 'bootstrap-empty-')), '--config', 'nope.json');
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('nope.json: no such file');
+    expect(h.calls()).toEqual([]);
+  });
+});
+
+describe.concurrent('pebble-infra site usage', () => {
+  it.each([
+    [['site'], 'unknown site command (none)'],
+    [['site', 'deploy'], 'unknown site command deploy'],
+    [['site', 'bootstrap', 'extra'], 'site bootstrap takes no argument: extra'],
+    [['site', 'bootstrap', '--nope'], 'Unknown option'],
+  ])('refuses %j with exit 2 and the usage', (argv, message) => {
+    const res = spawnSync(process.execPath, [bin, ...argv], { encoding: 'utf8', cwd: tmpdir() });
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain(message);
+    expect(res.stderr).toContain('usage: pebble-infra site <bootstrap|domains>');
+  });
+});
+
+describe.concurrent('assertBootstrapHostname', () => {
+  const [staging, production] = STAGES as [(typeof STAGES)[0], (typeof STAGES)[0]];
+
+  it('refuses the apex, www and names outside the product namespace', () => {
+    expect(() => assertBootstrapHostname('pebbletech.my', CONFIG, production)).toThrow(/apex or www/);
+    expect(() => assertBootstrapHostname('www.pebbletech.my', CONFIG, production)).toThrow(/apex or www/);
+    expect(() => assertBootstrapHostname('new.pebbletech.my', CONFIG, production)).toThrow(/namespace/);
+    expect(() => assertBootstrapHostname('cms-other-stg.pebbletech.my', CONFIG, staging)).toThrow(/namespace/);
+    expect(() => assertBootstrapHostname('cms-pebbletech-stg.pebbletech.my', CONFIG, staging)).not.toThrow();
+  });
+});
+
+describe.concurrent('site domains: Vercel TXT challenges after a deploy', () => {
+  const TOKEN = 'SECRET-VERCEL-TOKEN-do-not-print';
+  const challenge = (host: string) => ({
+    type: 'TXT',
+    domain: '_vercel.pebbletech.my',
+    value: `vc-domain-verify=${host},a1b2c3d4e5f6`,
+    reason: 'pending_domain_verification',
+  });
+  const pending = (host: string, verification: object[] = [challenge(host)]) => ({
+    name: host,
+    verified: false,
+    verification,
+  });
+  const STAGING = {
+    'pebbletech-marketing': [pending('site-pebbletech-stg.pebbletech.my')],
+    'pebbletech-cms': [
+      pending('cms-pebbletech-stg.pebbletech.my'),
+      { name: 'cms-pebbletech.pebbletech.my', verified: true, verification: [] },
+    ],
+  };
+  // Each fake API is a process this test started: it is signalled through its own handle, and only that one.
+  const apis: ChildProcess[] = [];
+  afterAll(() => apis.forEach((api) => api.kill()));
+
+  // One fake Vercel API per test, reading this test's state and the fake cf's DNS.
+  async function domains(
+    projects: Record<string, unknown[]>,
+    opts: {
+      dns?: { name: string; type: string; content: string }[];
+      fail?: boolean;
+      verifyNotYet?: boolean;
+      verifyFail?: boolean | 429;
+      config?: Partial<SiteConfig>;
+    } = {}
+  ) {
+    const h = harness({ dns: opts.dns, config: opts.config });
+    const vercelState = path.join(h.dir, 'vercel.json');
+    const vercelLog = path.join(h.dir, 'vercel.jsonl');
+    writeFileSync(
+      vercelState,
+      JSON.stringify({
+        projects,
+        fail: opts.fail ?? false,
+        verifyNotYet: opts.verifyNotYet ?? false,
+        verifyFail: opts.verifyFail ?? false,
+      })
+    );
+    writeFileSync(vercelLog, '');
+    const api = spawn(process.execPath, [path.join(FAKES, 'site-vercel-api.mjs')], {
+      env: {
+        PATH: process.env.PATH,
+        FAKE_VERCEL_TOKEN: TOKEN,
+        FAKE_VERCEL_STATE: vercelState,
+        FAKE_STATE: h.state,
+        FAKE_VERCEL_LOG: vercelLog,
+      },
+    });
+    apis.push(api);
+    const port = await new Promise<string>((resolve) =>
+      api.stdout!.once('data', (d: Buffer) => resolve(d.toString().trim()))
+    );
+    const run = (...extra: string[]) =>
+      h.runCommand('domains', { VERCEL_TOKEN: TOKEN, VERCEL_API_URL: `http://127.0.0.1:${port}` }, ...extra);
+    const requests = () =>
+      readFileSync(vercelLog, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as { method: string; path: string; teamId: string; auth: boolean });
+    const txt = () =>
+      (JSON.parse(h.stateNow()) as { dns: { name: string; type: string; content: string }[] }).dns.filter(
+        (rec) => rec.type === 'TXT'
+      );
+    return { h, run, requests, txt };
+  }
+
+  it('creates the TXT challenge at _vercel.<apex> with the exact value, then verifies, and never shows the token', async () => {
+    const d = await domains(STAGING);
+    const res = d.run();
+    expect(res.stderr).toBe('');
+    expect(res.status).toBe(0);
+    expect(d.txt()).toEqual([
+      {
+        name: '_vercel.pebbletech.my',
+        type: 'TXT',
+        content: 'vc-domain-verify=site-pebbletech-stg.pebbletech.my,a1b2c3d4e5f6',
+      },
+      {
+        name: '_vercel.pebbletech.my',
+        type: 'TXT',
+        content: 'vc-domain-verify=cms-pebbletech-stg.pebbletech.my,a1b2c3d4e5f6',
+      },
+    ]);
+    expect(res.stdout).toContain('# pebbletech-marketing site-pebbletech-stg.pebbletech.my: verified');
+    expect(res.stdout).toContain('# pebbletech-cms cms-pebbletech-stg.pebbletech.my: verified');
+    expect(res.stdout).toContain('# pebbletech-cms cms-pebbletech.pebbletech.my: verified');
+    // Every API call carried the token and the team; the token reached no argv, no stdin and no output.
+    expect(d.requests().every((r) => r.auth && r.teamId === 'team_test')).toBe(true);
+    expect(d.requests().map((r) => `${r.method} ${r.path}`)).toEqual([
+      'GET /v9/projects/pebbletech-marketing/domains',
+      'POST /v9/projects/pebbletech-marketing/domains/site-pebbletech-stg.pebbletech.my/verify',
+      'GET /v9/projects/pebbletech-cms/domains',
+      'POST /v9/projects/pebbletech-cms/domains/cms-pebbletech-stg.pebbletech.my/verify',
+    ]);
+    const calls = d.h.calls() as { cli: string; args: string[]; stdin: string; sawToken: boolean }[];
+    expect(calls.some((c) => c.args.some((a) => a.includes(TOKEN)) || c.stdin.includes(TOKEN))).toBe(false);
+    // Nor does any gh or cf the run starts inherit it.
+    expect(calls.filter((c) => c.sawToken)).toEqual([]);
+    expect(res.stdout + res.stderr).not.toContain(TOKEN);
+  });
+
+  it("reads every page of a project's domains, so a pending hostname on a later page is handled too", async () => {
+    const hosts = ['site-pebbletech-stg.pebbletech.my', 'new.pebbletech.my', 'a.pebbletech.my'];
+    const d = await domains({ 'pebbletech-marketing': hosts.map((h) => pending(h)), 'pebbletech-cms': [] });
+    const res = d.run();
+    expect(res.status).toBe(0);
+    expect(d.txt().map((r) => r.content)).toEqual(hosts.map((h) => `vc-domain-verify=${h},a1b2c3d4e5f6`));
+    expect(
+      d.requests().filter((r) => r.method === 'GET' && r.path.endsWith('/pebbletech-marketing/domains'))
+    ).toHaveLength(2);
+  });
+
+  it('in a dry run prints the records it would create, and writes and verifies nothing', async () => {
+    const d = await domains(STAGING);
+    const res = d.run('--dry-run');
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain(
+      '(dry run) would create TXT _vercel.pebbletech.my vc-domain-verify=site-pebbletech-stg.pebbletech.my,a1b2c3d4e5f6'
+    );
+    expect(d.txt()).toEqual([]);
+    expect(d.h.calls().filter((c) => c.cli === 'cf' && c.args[2] === 'create')).toEqual([]);
+    expect(d.requests().filter((r) => r.method !== 'GET')).toEqual([]);
+  });
+
+  it('skips a TXT record that is already there with that value, creating, updating and deleting nothing', async () => {
+    // Cloudflare keeps a TXT record's content in quotes.
+    const existing = {
+      name: '_vercel.pebbletech.my',
+      type: 'TXT',
+      content: '"vc-domain-verify=site-pebbletech-stg.pebbletech.my,a1b2c3d4e5f6"',
+    };
+    const d = await domains(
+      { 'pebbletech-marketing': [pending('site-pebbletech-stg.pebbletech.my')], 'pebbletech-cms': [] },
+      { dns: [existing] }
+    );
+    const res = d.run();
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('TXT _vercel.pebbletech.my is already there');
+    expect(d.h.calls().filter((c) => c.cli === 'cf' && c.args[0] === 'dns' && c.args[2] !== 'list')).toEqual([]);
+  });
+
+  it('prints a client-zone hostname with the record to add, and writes or verifies nothing for it', async () => {
+    const client = {
+      type: 'TXT',
+      domain: '_vercel.client.com',
+      value: 'vc-domain-verify=client.com,a1b2c3',
+      reason: 'pending_domain_verification',
+    };
+    const d = await domains({ 'pebbletech-marketing': [pending('client.com', [client])], 'pebbletech-cms': [] });
+    const res = d.run();
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain(
+      'client.com: for the client to add in its zone: TXT _vercel.client.com vc-domain-verify=client.com,a1b2c3'
+    );
+    expect(d.h.calls().filter((c) => c.cli === 'cf' && c.args[0] === 'dns')).toEqual([]);
+    expect(d.requests().filter((r) => r.method === 'POST')).toEqual([]);
+  });
+
+  it('prints "not yet" while Vercel cannot verify, instead of failing', async () => {
+    const d = await domains(STAGING, { verifyNotYet: true });
+    const res = d.run();
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain(
+      '# pebbletech-cms cms-pebbletech-stg.pebbletech.my: not yet (missing_txt_record: Domain cms-pebbletech-stg.pebbletech.my is missing required TXT Record'
+    );
+  });
+
+  it.each([
+    [true, '500 (internal_server_error)'],
+    [429, '429 (rate_limited)'],
+  ] as const)(
+    'stops when Vercel fails the verify call itself (%s), rather than reading it as "not yet"',
+    async (verifyFail, answer) => {
+      const d = await domains(STAGING, { verifyFail });
+      const res = d.run();
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toContain(
+        `Vercel POST /v9/projects/pebbletech-marketing/domains/site-pebbletech-stg.pebbletech.my/verify: answered ${answer}`
+      );
+    }
+  );
+
+  it.each([
+    ['the apex', pending('pebbletech.my'), /no code here makes DNS for the apex or www/],
+    ['www', pending('www.pebbletech.my'), /no code here makes DNS for the apex or www/],
+    [
+      'another record name',
+      pending('cms-pebbletech-stg.pebbletech.my', [
+        { ...challenge('cms-pebbletech-stg.pebbletech.my'), domain: '_acme.pebbletech.my' },
+      ]),
+      /asks for a TXT record at _acme\.pebbletech\.my; this only makes _vercel\.pebbletech\.my/,
+    ],
+    [
+      'a value for another hostname',
+      pending('cms-pebbletech-stg.pebbletech.my', [challenge('site-pebbletech-stg.pebbletech.my')]),
+      /is not vc-domain-verify=cms-pebbletech-stg\.pebbletech\.my,/,
+    ],
+  ])('refuses %s, writing nothing', async (_, domain, message) => {
+    const d = await domains({ 'pebbletech-marketing': [], 'pebbletech-cms': [domain] });
+    const res = d.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toMatch(message);
+    expect(d.txt()).toEqual([]);
+  });
+
+  it('refuses a hostname site.json marks "dns": false, whose records are made by hand, writing nothing', async () => {
+    const d = await domains(
+      { 'pebbletech-marketing': [pending('shop.pebbletech.my')], 'pebbletech-cms': [] },
+      {
+        config: {
+          productionSiteDomains: [
+            { hostname: 'new.pebbletech.my', zoneName: 'pebbletech.my' },
+            { hostname: 'shop.pebbletech.my', zoneName: 'pebbletech.my', dns: false },
+          ],
+        },
+      }
+    );
+    const res = d.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('shop.pebbletech.my: site.json marks it "dns": false; verify it by hand');
+    expect(d.txt()).toEqual([]);
+    expect(d.requests().filter((r) => r.method === 'POST')).toEqual([]);
+  });
+
+  it('stops when a read fails, writing nothing and showing no token', async () => {
+    const d = await domains(STAGING, { fail: true });
+    const res = d.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('Vercel GET /v9/projects/pebbletech-marketing/domains: answered 500');
+    expect(d.txt()).toEqual([]);
+    expect(res.stdout + res.stderr).not.toContain(TOKEN);
+  });
+
+  it('refuses to run without the token, or to send it anywhere but Vercel', async () => {
+    const d = await domains(STAGING);
+    expect(d.h.runCommand('domains', { VERCEL_TOKEN: '' }).stderr).toContain(
+      'domains needs the Vercel team token in VERCEL_TOKEN'
+    );
+    const elsewhere = d.h.runCommand('domains', { VERCEL_TOKEN: TOKEN, VERCEL_API_URL: 'https://example.com' });
+    expect(elsewhere.status).not.toBe(0);
+    expect(elsewhere.stderr).toContain('VERCEL_API_URL may only be https://api.vercel.com');
+    expect(d.requests()).toEqual([]);
+  });
+});
