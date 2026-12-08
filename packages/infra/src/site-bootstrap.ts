@@ -34,6 +34,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
+import { assertProduct } from './names.js';
 import { assertOnePage, branchPolicies, passFolderIds, passItems } from './site-shapes.js';
 
 export interface SiteConfig {
@@ -176,8 +177,9 @@ function sameRule(existing: Record<string, unknown>, wanted: ReturnType<typeof m
     norm({
       ref: r.ref,
       description: r.description,
-      // The expression holds hostnames, and nothing else in it is case-sensitive.
-      expression: typeof r.expression === 'string' ? lower(r.expression) : r.expression,
+      // Exactly: Cloudflare compares the expression's string literals case-sensitively. The wanted one is built from
+      // normalised hosts, so a rule with another case is a different rule and is updated.
+      expression: r.expression,
       action: r.action,
       enabled: r.enabled ?? true,
       action_parameters: r.action_parameters,
@@ -569,10 +571,18 @@ class Bootstrap {
       if (!Array.isArray(listed?.domains)) {
         throw new Error('cf r2 buckets domains custom list: expected {"domains": [...]}');
       }
-      return listed.domains as { domain?: string }[];
+      return listed.domains as { domain?: string; enabled?: boolean }[];
     };
     const domains = isNew && this.sh.dryRun ? [] : readDomains();
-    if (!domains.some((d) => lower(d.domain ?? '') === media)) {
+    const listed = domains.find((d) => lower(d.domain ?? '') === media);
+    // Enabling it would be a write cf's command for it is not checked for; the operator turns it on and runs again.
+    if (listed?.enabled === false) {
+      throw new Error(
+        `the R2 custom domain ${media} on ${name} is disabled: bootstrap does not enable it. Enable it in the Cloudflare ` +
+          'dashboard (R2, the bucket, Settings, Custom Domains) and run again'
+      );
+    }
+    if (!listed) {
       this.sh.run(
         'cf',
         [
@@ -858,6 +868,8 @@ export function bootstrap(config: SiteConfig, sh: Runner, log: (line: string) =>
   if ('passFolderId' in config) {
     throw new Error('site.json passFolderId is no longer read: delete it, and pass PASS_FOLDER_ID when bootstrap runs');
   }
+  // The same check Stage makes at deploy: a product id it would refuse is refused here, before any write.
+  assertProduct(config.product);
   for (const stage of STAGES) {
     const names = hostnames(config, stage);
     assertBootstrapHostname(names.cms, config, stage);
@@ -891,6 +903,7 @@ export interface DomainsOptions {
 }
 
 export async function domains(config: SiteConfig, sh: Runner, log: (line: string) => void, options: DomainsOptions) {
+  assertProduct(config.product);
   config = normalizeHosts(config);
   const token = options.token;
   if (!token) {

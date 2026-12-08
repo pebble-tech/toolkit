@@ -1042,6 +1042,48 @@ describe.concurrent('a fourth review round: Neon branches and hostname case', ()
   );
 });
 
+describe.concurrent('a seventh review round: product id, disabled media domain, rule expression case', () => {
+  it('refuses a hyphenated product id, which Stage would refuse at deploy, before any call', () => {
+    const h = harness({ config: { product: 'my-shop' } });
+    const res = h.run();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('product id "my-shop" must be one DNS label');
+    expect(h.calls()).toEqual([]);
+  });
+
+  it('stops, creating no second domain, when the bucket lists its media domain disabled', () => {
+    const h = harness();
+    expect(h.run().status).toBe(0);
+    const state = JSON.parse(h.stateNow()) as { domains: Record<string, { enabled: boolean }[]> };
+    for (const list of Object.values(state.domains)) for (const entry of list) entry.enabled = false;
+    writeFileSync(h.state, JSON.stringify(state));
+    const first = h.calls().length;
+    const res = h.run();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('is disabled: bootstrap does not enable it');
+    expect(
+      h
+        .calls()
+        .slice(first)
+        .filter((c) => c.cli === 'cf' && c.args.slice(0, 5).join(' ') === 'r2 buckets domains custom create')
+    ).toEqual([]);
+  });
+
+  it('updates a cache rule whose expression differs only in case, since Cloudflare compares literals exactly', () => {
+    const RULE = mediaCacheRuleBody(CONFIG);
+    const cased = {
+      id: 'rule-mine',
+      ...RULE,
+      expression: RULE.expression.replace('media-pebbletech-stg', 'Media-Pebbletech-stg'),
+    };
+    const h = harness({ rules: [cased] });
+    expect(h.run().status).toBe(0);
+    const updates = h.calls().filter((c) => c.cli === 'cf' && c.args.slice(0, 3).join(' ') === 'rulesets rules update');
+    expect(updates).toHaveLength(1);
+    expect(JSON.parse(updates[0]!.args[updates[0]!.args.indexOf('--body') + 1]!)).toEqual(RULE);
+  });
+});
+
 describe.concurrent('assertBootstrapHostname', () => {
   const [staging, production] = STAGES as [(typeof STAGES)[0], (typeof STAGES)[0]];
 
