@@ -256,6 +256,15 @@ describe('checkWorkflows on the stubs and the shared workflows', () => {
       'passes the boolean input stamp-create-api-key as "false", not true or false',
     ],
     [
+      'a matrix on the caller job',
+      'preview-production.yml',
+      (t) =>
+        t
+          .replace('    uses: ', '    strategy:\n      matrix:\n        product: [basesite]\n    uses: ')
+          .replace('product: basesite', 'product: ${{ matrix.product }}'),
+      'under a strategy; write one caller job per call',
+    ],
+    [
       'a group on the caller job',
       'deploy-staging.yml',
       (t) => t.replace('    uses: ', '    concurrency:\n      group: x\n      cancel-in-progress: true\n    uses: '),

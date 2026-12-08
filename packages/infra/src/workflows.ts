@@ -269,6 +269,10 @@ export function expandCall(
       else renamed[name] = from;
     }
   }
+  // The helper reads one call per caller job: a matrix's values would reach the called jobs only as unread text.
+  if (job.strategy !== undefined) {
+    add('call', id, `${id} calls ${called} under a strategy; write one caller job per call, with literal inputs`);
+  }
   if (job.concurrency !== undefined) {
     add('call', id, `${id} sets concurrency on the caller job; ${called}'s jobs hold their own groups`);
   }

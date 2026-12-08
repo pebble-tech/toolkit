@@ -1232,7 +1232,7 @@ after the package moves on still passes it. The site's pin test (one sha everywh
 written in and each secret renamed to the name the caller passes, under `<file>#<caller job>/<called job>`. The site's
 test lists its callers in `workflows` and changes nothing else. It also checks the call itself (rule `call`): the ref
 is a full commit sha, `toolkit-ref` is that sha, no `secrets: inherit`, each secret is passed as
-`${{ secrets.NAME }}`, a boolean input is a YAML boolean, the caller job holds no concurrency group of its own, and no
+`${{ secrets.NAME }}`, a boolean input is a YAML boolean, the caller job holds no concurrency group or strategy of its own, and no
 input or secret the workflow does not declare, nor a required input left out. `toJSON(secrets)` in a called job holds
 the called workflow's keys, so an entry counts as set only when the caller passes that key from a secret its
 environment sets.
