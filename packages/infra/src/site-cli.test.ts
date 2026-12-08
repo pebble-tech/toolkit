@@ -1018,7 +1018,9 @@ describe.concurrent('a fourth review round: Neon branches and hostname case', ()
       const h = harness({ config: { productionSiteDomains: [{ hostname, zoneName: 'pebbletech.my' }] } });
       const res = h.run();
       expect(res.status).toBe(1);
-      expect(res.stderr).toContain(`site.json names ${hostname}: no code here makes DNS for the apex or www`);
+      expect(res.stderr).toContain(
+        `site.json names ${hostname.toLowerCase()}: no code here makes DNS for the apex or www`
+      );
       const made = h
         .calls()
         .filter((c) => c.cli === 'cf' && c.args[0] === 'dns' && c.args[2] === 'create')
@@ -1269,6 +1271,37 @@ describe.concurrent('site domains: Vercel TXT challenges after a deploy', () => 
     const res = d.run();
     expect(res.status).not.toBe(0);
     expect(res.stderr).toContain('shop.pebbletech.my: site.json marks it "dns": false; verify it by hand');
+    expect(d.txt()).toEqual([]);
+    expect(d.requests().filter((r) => r.method === 'POST')).toEqual([]);
+  });
+
+  it.each([
+    ['a pending domain in mixed case', 'Shop.Pebbletech.my', 'shop.pebbletech.my'],
+    ['a dns: false entry in mixed case', 'shop.pebbletech.my', 'SHOP.pebbletech.my'],
+  ])('refuses %s against its "dns": false entry, writing nothing', async (_, pendingHost, configured) => {
+    const d = await domains(
+      {
+        'pebbletech-marketing': [
+          {
+            name: pendingHost,
+            verified: false,
+            verification: [challenge('shop.pebbletech.my')],
+          },
+        ],
+        'pebbletech-cms': [],
+      },
+      {
+        config: {
+          productionSiteDomains: [
+            { hostname: 'new.pebbletech.my', zoneName: 'pebbletech.my' },
+            { hostname: configured, zoneName: 'pebbletech.my', dns: false },
+          ],
+        },
+      }
+    );
+    const res = d.run();
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('site.json marks it "dns": false; verify it by hand');
     expect(d.txt()).toEqual([]);
     expect(d.requests().filter((r) => r.method === 'POST')).toEqual([]);
   });

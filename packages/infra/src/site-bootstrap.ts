@@ -52,6 +52,28 @@ export interface SiteConfig {
   productionSiteDomains: { hostname: string; zoneName: string; dns?: false; redirectTo?: string }[];
 }
 
+/**
+ * Every hostname lower-cased, once, where it comes in: the apex, each production site domain's hostname, zone and
+ * redirect (here), and each name `cf` or Vercel returns (`lower` below). Hostnames are compared only after this, with
+ * `===`, so no comparison has to remember to lower-case for itself, and a mixed-case name cannot slip past a guard that
+ * a lower-case one meets (`dns: false`, the apex and www).
+ */
+export function normalizeHosts(config: SiteConfig): SiteConfig {
+  if (!Array.isArray(config.productionSiteDomains)) return config;
+  return {
+    ...config,
+    apex: lower(config.apex),
+    productionSiteDomains: config.productionSiteDomains.map((d) => ({
+      ...d,
+      hostname: lower(d.hostname),
+      zoneName: lower(d.zoneName),
+      ...(typeof d.redirectTo === 'string' ? { redirectTo: lower(d.redirectTo) } : {}),
+    })),
+  };
+}
+
+const lower = (name: string): string => name.toLowerCase();
+
 export interface Stage {
   github: 'staging' | 'production';
   branch: 'staging' | 'production';
@@ -272,7 +294,7 @@ function titleCase(word: string): string {
 type ZoneRow = { id: string; name: string; account?: { id?: string } };
 // The apex's zone, which must belong to the pinned account.
 function zoneIn(zones: ZoneRow[], apex: string, pinned: string): string {
-  const zone = zones.find((z) => z.name === apex);
+  const zone = zones.find((z) => lower(z.name) === apex);
   if (!zone) throw new Error(`no Cloudflare zone ${apex} in this account`);
   if (zone.account?.id !== pinned)
     throw new Error(`the Cloudflare zone ${apex} belongs to another Cloudflare account than ${pinned}`);
@@ -563,9 +585,8 @@ class Bootstrap {
   // Cloudflare token, so Pulumi makes no DNS. Never overwrite or delete a record bootstrap did not make: say so and stop.
   siteDns(stage: Stage, zoneId: string) {
     for (const host of siteRecords(this.config, stage)) {
-      const lower = host.toLowerCase();
-      const apex = this.config.apex.toLowerCase();
-      if (lower === apex || lower === `www.${apex}`) {
+      const apex = this.config.apex;
+      if (host === apex || host === `www.${apex}`) {
         throw new Error(`site.json names ${host}: no code here makes DNS for the apex or www`);
       }
       const records = cfList<{ name: string; type: string; content?: string }>(this.sh, 'cf dns records list', [
@@ -577,7 +598,7 @@ class Bootstrap {
         '--name',
         host,
       ]);
-      const existing = records.find((r) => r.name === host);
+      const existing = records.find((r) => lower(r.name) === host);
       if (existing) {
         if (existing.type !== 'CNAME' || existing.content !== VERCEL_CNAME) {
           throw new Error(
@@ -828,7 +849,7 @@ export function bootstrap(config: SiteConfig, sh: Runner, log: (line: string) =>
     assertBootstrapHostname(names.media, config, stage);
   }
   if (!Array.isArray(config.productionSiteDomains)) throw new Error('site.json productionSiteDomains is not a list');
-  new Bootstrap(config, sh, log, passInputs).run();
+  new Bootstrap(normalizeHosts(config), sh, log, passInputs).run();
 }
 
 // --- `admin.ts domains`: Vercel's TXT challenges for the site's hostnames, after a deploy ------------------------------
@@ -855,6 +876,7 @@ export interface DomainsOptions {
 }
 
 export async function domains(config: SiteConfig, sh: Runner, log: (line: string) => void, options: DomainsOptions) {
+  config = normalizeHosts(config);
   const token = options.token;
   if (!token) {
     throw new Error('domains needs the Vercel team token in VERCEL_TOKEN (piped in for this run; it is never stored)');
@@ -886,8 +908,7 @@ export async function domains(config: SiteConfig, sh: Runner, log: (line: string
   const zones = cfList<ZoneRow>(sh, 'cf zones list', ['zones', 'list', '--name', apex]);
   const zoneId = zoneIn(zones, apex, config.cloudflareAccountId);
   const txtName = `_vercel.${apex}`;
-  const ours = (host: string) =>
-    host.toLowerCase() === apex.toLowerCase() || host.toLowerCase().endsWith(`.${apex.toLowerCase()}`);
+  const ours = (host: string) => host === apex || host.endsWith(`.${apex}`);
   // Hostnames whose records were made by hand: no code here makes their TXT challenge either.
   const handMade = new Set(config.productionSiteDomains.filter((d) => d.dns === false).map((d) => d.hostname));
 
@@ -910,7 +931,7 @@ export async function domains(config: SiteConfig, sh: Runner, log: (line: string
       if (until === null || until === undefined) break;
     }
     for (const domain of all) {
-      const host = domain.name;
+      const host = lower(domain.name);
       if (domain.verified) {
         log(`# ${project} ${host}: verified`);
         continue;
@@ -926,7 +947,7 @@ export async function domains(config: SiteConfig, sh: Runner, log: (line: string
           log(`# ${project} ${host}: for the client to add in its zone: TXT ${name} ${value}`);
           continue;
         }
-        if (host.toLowerCase() === apex.toLowerCase() || host.toLowerCase() === `www.${apex.toLowerCase()}`) {
+        if (host === apex || host === `www.${apex}`) {
           throw new Error(`${host}: no code here makes DNS for the apex or www; verify it by hand`);
         }
         if (handMade.has(host)) {
