@@ -2,6 +2,15 @@
 // node_modules/{next,payload,@payloadcms} anywhere in it, and an import, export, import() or require call left in the
 // output that names one of those packages (or a path into their node_modules). It does not recognise their code by its
 // content: bundled code is the containment plugin's (`@pebbletech/cms-site/vite`).
+//
+// A BEST-EFFORT scan, not a proof. It sees what is written as a literal in the output: a `node_modules/{next,payload,
+// @payloadcms}` folder, a static import or export, `import('x')`, `require('x')`, `module.require('x')`, and a call
+// through `createRequire` (by its name, a namespace member, or a local alias of it from an import or a destructuring).
+// A load whose specifier or loader is computed or passed around (`import(name)`, a `createRequire` result stored and
+// returned by another function) is not recognised, and no static scan can recognise every such indirection. Flagging
+// every `createRequire` would refuse the legitimate ones in bundled dependencies, so the limit is stated instead. What
+// closes the gap is the other two guards: the plugin keeps these packages out of the bundle, and `containment` keeps
+// them out of the install.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 

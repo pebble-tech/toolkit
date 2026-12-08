@@ -1,8 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { delimiter } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { type Io, runCli } from './cli.js';
@@ -268,4 +269,26 @@ describe('cms-migrations', () => {
     expect(result.status).toBe(1);
     expect(existsSync(join(r.dir, 'apps/cms/.migration-check'))).toBe(false);
   });
+
+  // `apps/cms/` made the script look up `apps/cms//src/migrations` in main, find nothing, and skip main's migrations.
+  it.each(['apps/cms/', './apps/cms', 'apps/cms//'])(
+    "applies main's migrations when the CMS app is named %s",
+    async (cmsDir) => {
+      const r = repo();
+      r.write('apps/cms/src/migrations/index.ts', '');
+      const base = r.commit('base');
+      r.write('README.md', 'x');
+      r.commit('next');
+      const script = fileURLToPath(new URL('../scripts/cms-migrations.sh', import.meta.url));
+      const result = await withStubs(async () =>
+        spawnSync('bash', [script, base], {
+          cwd: r.dir,
+          encoding: 'utf8',
+          env: { ...process.env, GUARD_CMS_DIR: cmsDir },
+        })
+      );
+      expect(result.stdout).toContain("applying main's migrations");
+      expect(result.status).toBe(0);
+    }
+  );
 });

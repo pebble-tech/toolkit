@@ -18,6 +18,9 @@ admin_url="${PG_ADMIN_URL:?PG_ADMIN_URL: a login that may create and drop databa
 root="$(git rev-parse --show-toplevel)"
 cd "$root"
 cms="${GUARD_CMS_DIR:-apps/cms}"
+# `apps/cms/` and `./apps/cms` name the same folder; a doubled slash would make git look up a path that is not there.
+cms="${cms#./}"
+while [ "${cms%/}" != "$cms" ]; do cms="${cms%/}"; done
 dir="$cms/src/migrations"
 db="cms_check_$$"
 # Scratch copies of the migration folders, one directory per run. Inside the CMS app, so a copied migration resolves its

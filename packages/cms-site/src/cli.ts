@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-import { DEFAULT_CMS_DIR, checkContainment } from './containment.js';
+import { DEFAULT_CMS_DIR, checkContainment, normalizeCmsDir } from './containment.js';
 import { checkOutput, type ParseAst } from './output.js';
 
 export const USAGE = `pebble-site-guard <command>, run in the site's repository (or give the root)
@@ -118,7 +118,7 @@ export async function runCli(argv: string[], io: Io, parseAst?: ParseAst): Promi
     case 'cms-migrations': {
       const cmsDir = takeFlag(args, '--cms-dir') ?? DEFAULT_CMS_DIR;
       noMoreFlags(args);
-      return runScript('cms-migrations.sh', args.slice(0, 1), { GUARD_CMS_DIR: cmsDir }, io);
+      return runScript('cms-migrations.sh', args.slice(0, 1), { GUARD_CMS_DIR: normalizeCmsDir(cmsDir) }, io);
     }
     case 'tests-guard': {
       noMoreFlags(args);

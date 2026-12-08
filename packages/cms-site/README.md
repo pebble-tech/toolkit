@@ -59,6 +59,13 @@ Refuses a `node_modules/{next,payload,@payloadcms}` in a build's output and any 
 left in it that names one of them. It parses with Vite's `parseAst` from the site's own install, so run it where Vite
 is installed (after `vite build`).
 
+This one is a **best-effort scan**, not a proof: it recognises the loads written as literals in the output (a static
+import or export, `import('x')`, `require('x')`, and a call through `createRequire`, including a namespace member or a
+local alias of it). A computed specifier, or a `createRequire` result stored and returned through another function, is
+not recognised, and no static scan could recognise every such indirection. Flagging every `createRequire` would refuse
+legitimate uses in bundled dependencies. The Vite plugin (what gets bundled) and `containment` (what gets installed)
+are what close that gap; `output` is the last check on what is shipped.
+
 ```sh
 pnpm exec pebble-site-guard migrations --dialect payload-up|drizzle-sql [--dir <folder>] <base-sha>
 ```
