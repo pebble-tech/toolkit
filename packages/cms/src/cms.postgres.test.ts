@@ -388,6 +388,17 @@ describe.skipIf(skipped)(`@pebbletech/cms on Postgres${skipped ? ` (${skipReason
       expect(own.map((user) => user.id)).toEqual([editorId]);
     });
 
+    test('a machine key gets no user from /users/me, which reads through the same access; an editor and an admin do', async () => {
+      // Payload's `me` reads the signed-in user with findByID and overrideAccess false, so the people-only rule applies.
+      for (const auth of [previewAuth, `users API-Key ${submitterKey}`]) {
+        const me = await api('/users/me', { auth });
+        expect(me.status).toBeGreaterThanOrEqual(400);
+        expect(JSON.stringify(me.json)).not.toContain('@example.com');
+      }
+      expect((await api('/users/me', { auth: editorAuth })).json.user.id).toBe(editorId);
+      expect((await api('/users/me', { auth: adminAuth })).json.user.email).toBe(ADMIN_EMAIL);
+    });
+
     test('the preview reader can call the API with its key but cannot open the admin; an editor can', async () => {
       // Payload drops canAccessAdmin from the answer when it is false.
       expect((await api('/access', { auth: previewAuth })).json).not.toHaveProperty('canAccessAdmin');

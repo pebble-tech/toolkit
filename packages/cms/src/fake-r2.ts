@@ -111,6 +111,11 @@ function send(port: number, method: string, path: string): Promise<{ status: num
       const chunks: Buffer[] = [];
       res.on('data', (chunk: Buffer) => chunks.push(chunk));
       res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks) }));
+      // A response cut off mid-body ends with 'aborted' or a close that never saw 'end': reject, do not hang.
+      res.on('error', reject);
+      res.on('close', () => {
+        if (!res.complete) reject(new Error('the fake R2 response was cut off'));
+      });
     });
     req.on('error', reject);
     req.end();

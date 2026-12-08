@@ -1,4 +1,4 @@
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
 import type { Server } from 'node:http';
 import { afterEach, describe, expect, test } from 'vitest';
 
@@ -124,6 +124,18 @@ describe('the fake R2', () => {
     expect((await r2.get('a/../b.png'))?.toString()).toBe('literal');
     expect(await r2.has('a/../b.png')).toBe(true);
     expect((await r2.get('b.png'))?.toString()).toBe('resolved');
+  });
+
+  test('the client rejects when the response is cut off mid-body, instead of waiting for it', async () => {
+    const cutting = createServer((_req, res) => {
+      res.writeHead(200, { 'content-length': 100 });
+      res.write('part');
+      setTimeout(() => res.destroy(), 20);
+    });
+    await new Promise<void>((resolve) => cutting.listen(0, '127.0.0.1', resolve));
+    started.push(cutting);
+    const port = fakeR2Port(cutting);
+    await expect(fakeR2Client({ port }).get('a.png')).rejects.toThrow();
   });
 
   test('serves the bucket it is given and nothing in another', async () => {
