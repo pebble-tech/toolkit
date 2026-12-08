@@ -21,7 +21,7 @@ cms="${GUARD_CMS_DIR:-apps/cms}"
 dir="$cms/src/migrations"
 db="cms_check_$$"
 # Scratch copies of the migration folders, one directory per run. Inside the CMS app, so a copied migration resolves its
-# imports (@payloadcms/db-postgres) from its node_modules; gitignored.
+# imports (@payloadcms/db-postgres) from its node_modules. Removed again when the run ends.
 mkdir -p "$root/$cms/.migration-check"
 scratch="$(mktemp -d "$root/$cms/.migration-check/run.XXXXXX")"
 # Replace the database name in the admin URL (keeps credentials, host and query string).
@@ -29,6 +29,8 @@ db_url="$(node -e 'const u = new URL(process.argv[1]); u.pathname = "/" + proces
 
 cleanup() {
   psql "$admin_url" -qc "drop database if exists $db" > /dev/null || true
+  rm -rf "$scratch"
+  rmdir "$root/$cms/.migration-check" 2> /dev/null || true
 }
 trap cleanup EXIT
 
@@ -39,10 +41,14 @@ psql "$db_url" -qc 'create schema cms' > /dev/null
 
 # @pebbletech/cms refuses to load without R2 settings outside development and test; placeholders are enough, since
 # nothing here uploads, and with them the collections carry the storage plugin's fields as every real stage does.
+# GNU timeout is not on a stock macOS PATH (coreutils installs it as gtimeout): use whichever exists, else run unbounded.
+if command -v timeout > /dev/null; then limit=(timeout 120)
+elif command -v gtimeout > /dev/null; then limit=(gtimeout 120)
+else limit=(); fi
 payload() {
   (cd "$root/$cms" && DATABASE_URL="$db_url" PAYLOAD_SECRET="$(openssl rand -hex 32)" \
     R2_BUCKET=check R2_ACCOUNT_ID=check R2_ACCESS_KEY_ID=check R2_SECRET_ACCESS_KEY=check \
-    timeout 120 pnpm -s exec payload "$@")
+    ${limit[@]+"${limit[@]}"} pnpm -s exec payload "$@")
 }
 
 status=0
@@ -71,7 +77,8 @@ echo "cms-migrations: applying this branch's migrations"
 payload migrate
 
 mkdir -p "$scratch/head"
-cp -R "$root/$dir/." "$scratch/head/"
+# A CMS with no migrations yet has no folder: the scratch copy is then empty, and any file Payload writes is drift.
+if [ -d "$root/$dir" ]; then cp -R "$root/$dir/." "$scratch/head/"; fi
 before="$(find "$scratch/head" -type f | wc -l)"
 CMS_MIGRATION_DIR="$scratch/head" payload migrate:create drift_check --skip-empty > "$scratch/create.log" 2>&1 ||
   { cat "$scratch/create.log"; exit 1; }

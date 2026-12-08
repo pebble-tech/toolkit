@@ -18,19 +18,37 @@ function specifier(node: Node | undefined, requireLike: boolean): string | null 
   return value !== null && (PATH.test(value) || (requireLike && BARE.test(value))) ? value : null;
 }
 
-function visit(node: unknown, file: string, failures: string[]): void {
+// The local names a file gives `createRequire`: `import { createRequire as cr }` and `const { createRequire: cr } = x`.
+function createRequireAliases(node: unknown, found = new Set<string>()): Set<string> {
+  if (!node || typeof node !== 'object') return found;
+  if (Array.isArray(node)) {
+    node.forEach((child) => createRequireAliases(child, found));
+    return found;
+  }
+  const n = node as Node;
+  if (n.type === 'ImportSpecifier' && (n.imported?.name ?? n.imported?.value) === 'createRequire' && n.local?.name) {
+    found.add(n.local.name);
+  }
+  if (n.type === 'Property' && n.key?.name === 'createRequire' && n.value?.type === 'Identifier') {
+    found.add(n.value.name);
+  }
+  for (const child of Object.values(n)) createRequireAliases(child, found);
+  return found;
+}
+
+function visit(node: unknown, file: string, failures: string[], aliases: Set<string>): void {
   if (!node || typeof node !== 'object') return;
-  if (Array.isArray(node)) return node.forEach((child) => visit(child, file, failures));
+  if (Array.isArray(node)) return node.forEach((child) => visit(child, file, failures, aliases));
   const n = node as Node;
   const callee: Node | null = n.type === 'CallExpression' ? n.callee : null;
   // require(x), module.require(x), createRequire(...)(x): a bare name counts only there, so f()('next') is not a load.
   const name = (c: Node | null | undefined) =>
     c?.type === 'Identifier' ? c.name : c?.type === 'MemberExpression' ? c.property?.name : null;
   const requireLike =
-    name(callee) === 'require' || (callee?.type === 'CallExpression' && name(callee.callee) === 'createRequire');
+    name(callee) === 'require' || (callee?.type === 'CallExpression' && aliases.has(name(callee.callee) ?? ''));
   const hit = n.source ? specifier(n.source, true) : callee ? specifier(n.arguments[0], requireLike) : null;
   if (hit) failures.push(`${file}: loads '${hit}' at run time`);
-  for (const [key, child] of Object.entries(n)) if (key !== 'source') visit(child, file, failures);
+  for (const [key, child] of Object.entries(n)) if (key !== 'source') visit(child, file, failures, aliases);
 }
 
 /** One line per refusal under `out`; empty when the output is clean. */
@@ -46,7 +64,10 @@ export function checkOutput(out: string, parseAst: ParseAst): string[] {
         }
       }
       if (entry.isDirectory()) walk(path);
-      else if (/\.[cm]?js$/.test(entry.name)) visit(parseAst(readFileSync(path, 'utf8')), path, failures);
+      else if (/\.[cm]?js$/.test(entry.name)) {
+        const ast = parseAst(readFileSync(path, 'utf8'));
+        visit(ast, path, failures, createRequireAliases(ast).add('createRequire'));
+      }
     }
   };
   walk(out);

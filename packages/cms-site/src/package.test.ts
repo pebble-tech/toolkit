@@ -9,15 +9,20 @@ import { FIXTURE } from './fixture.js';
 const packageDir = join(import.meta.dirname, '..');
 
 // Runs the same pnpm that runs this test (pnpm sets npm_execpath), so the listing is what `pnpm publish` would ship.
+// `--ignore-scripts` keeps prepack from rebuilding: `rm -rf dist` while @pebbletech/cms's tests import this package's dist
+// would break them. The dist it packs is the one `pnpm verify` built just before the tests.
 function packedFiles(): string[] {
   const pnpm = process.env.npm_execpath ?? 'pnpm';
   const [command, args] = /\.[cm]?js$/.test(pnpm) ? [process.execPath, [pnpm]] : [pnpm, []];
   const destination = mkdtempSync(join(tmpdir(), 'pebbletech-cms-site-pack-'));
-  const output = execFileSync(command, [...args, 'pack', '--json', '--pack-destination', destination], {
-    cwd: packageDir,
-    encoding: 'utf8',
-  });
-  // prepack prints the build before the JSON report
+  const output = execFileSync(
+    command,
+    [...args, 'pack', '--ignore-scripts', '--json', '--pack-destination', destination],
+    {
+      cwd: packageDir,
+      encoding: 'utf8',
+    }
+  );
   const report = JSON.parse(output.slice(output.indexOf('{\n'))) as { files: { path: string }[] };
   return report.files.map((file) => file.path).sort();
 }

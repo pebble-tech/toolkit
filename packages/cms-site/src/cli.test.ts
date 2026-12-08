@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { delimiter } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { type Io, runCli } from './cli.js';
@@ -208,5 +209,63 @@ describe('cms-migrations', () => {
     } finally {
       if (previous !== undefined) process.env.PG_ADMIN_URL = previous;
     }
+  });
+
+  // Runs the whole script with stand-ins for psql, pnpm (so Payload) and openssl, on a PATH that holds the tools the
+  // script needs and no `timeout`, as a stock macOS has none.
+  async function withStubs<T>(body: (bin: string) => Promise<T>): Promise<T> {
+    const bin = mkdtempSync(join(tmpdir(), 'guard-bin-'));
+    roots.push(bin);
+    for (const tool of [
+      'bash',
+      'git',
+      'node',
+      'mktemp',
+      'find',
+      'wc',
+      'cp',
+      'mkdir',
+      'cat',
+      'sed',
+      'grep',
+      'tar',
+      'rm',
+      'rmdir',
+      'dirname',
+      'tr',
+    ]) {
+      const found = execFileSync('bash', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).trim();
+      symlinkSync(found, join(bin, tool));
+    }
+    for (const stub of ['psql', 'pnpm']) writeFileSync(join(bin, stub), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'openssl'), '#!/bin/sh\necho abcdef\n', { mode: 0o755 });
+    const saved = { PATH: process.env.PATH, PG_ADMIN_URL: process.env.PG_ADMIN_URL };
+    process.env.PATH = bin + delimiter;
+    process.env.PG_ADMIN_URL = 'postgresql://u:p@localhost:5432/postgres';
+    try {
+      return await body(bin);
+    } finally {
+      process.env.PATH = saved.PATH;
+      if (saved.PG_ADMIN_URL === undefined) delete process.env.PG_ADMIN_URL;
+      else process.env.PG_ADMIN_URL = saved.PG_ADMIN_URL;
+    }
+  }
+
+  it('passes for a CMS with no migrations folder yet, without GNU timeout, and leaves no scratch directory', async () => {
+    const r = repo();
+    r.write('apps/cms/package.json', '{}');
+    r.commit('base');
+    const result = await withStubs(() => run(r.dir, 'cms-migrations'));
+    expect(result).toMatchObject({ status: 0, stdout: expect.stringContaining('cms-migrations: ok') });
+    expect(existsSync(join(r.dir, 'apps/cms/.migration-check'))).toBe(false);
+  });
+
+  it('removes its scratch directory when the run fails', async () => {
+    const r = repo();
+    r.write('apps/cms/src/migrations/index.ts', '');
+    r.commit('base');
+    const result = await withStubs(() => run(r.dir, 'cms-migrations', '0'.repeat(40)));
+    expect(result.status).toBe(1);
+    expect(existsSync(join(r.dir, 'apps/cms/.migration-check'))).toBe(false);
   });
 });
