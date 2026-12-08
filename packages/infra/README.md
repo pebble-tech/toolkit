@@ -957,6 +957,44 @@ Values come from `PEBBLE_INFRA_VALUES` first, when it holds a JSON object (in a 
 strings is refused without repeating it, and no child process (Pulumi, `aws`, the database script) gets the variable.
 `PG_ADMIN_URL` is read the same way.
 
+## Bootstrap a client site
+
+`pebble-infra site bootstrap` is the one-time setup of a client site, by hand, from a Mac that is already signed in to
+`neonctl`, `cf` (Cloudflare's CLI, 1.0.0-beta.32 or later), `gh` and `pass-cli`. It holds no token: each CLI uses its
+own login. Run it from the site's repository, from the site's own `node_modules`:
+
+```sh
+pnpm exec pebble-infra site bootstrap --dry-run
+PASS_VAULT_NAME="<vault>" PASS_FOLDER_ID="<folder id>" pnpm exec pebble-infra site bootstrap
+```
+
+| Command | Does |
+|---|---|
+| `site bootstrap [--dry-run] [--config <site.json>]` | per stage (staging, production): the Neon branch, the R2 bucket with its CORS and media domain, the site's and the CMS's CNAMEs to Vercel, a bucket-scoped R2 key, the GitHub environment (deployments from `main` only, production also from dated release tags) with its secrets and variables, and the first admin's login in Proton Pass and GitHub. Also the marketing site's two deploy environments, and one rule in the zone's cache-settings ruleset so the media hosts do not cache a 404, 403 or 410 |
+| `site domains [--dry-run] [--config <site.json>]` | after a deploy: creates Vercel's TXT challenge for each hostname of the site that is in the apex's zone and asks Vercel to verify it; prints the record for a hostname in a client's zone. Needs `VERCEL_TOKEN` (the team token, piped in for the run) |
+
+- **`site.json`**: read from `--config <path>`, else `infra/bootstrap/site.json` in the working directory or the nearest
+  parent directory that has one. It holds the product, apex, repository, Neon organisation and region, the
+  `cloudflareAccountId` every `cf` call is pinned to (`CLOUDFLARE_ACCOUNT_ID` is set for each `cf` child, and a different
+  value already in the environment stops the run), the first admin's email, Cloudflare's R2 write permission group id
+  and `productionSiteDomains`. Nothing in it is secret.
+- **Each step checks, then creates.** A second run changes nothing. A record it did not make is never overwritten: it
+  stops and says so.
+- **Secrets** go from one CLI's stdout to `gh secret set`'s stdin, or to `pass-cli` as a JSON template on stdin. They
+  are never an argument and never printed; the log shows the commands, with `< (value)` where stdin carries one.
+  `VERCEL_TOKEN` is read once, sent only to `api.vercel.com` in an `Authorization` header, and left out of the
+  environment of every `gh` and `cf` the run starts.
+- **The first admin's login** needs `PASS_VAULT_NAME` and `PASS_FOLDER_ID` (the id of the site's folder in that vault,
+  which `pass-cli folder list --output json --vault-name "<vault>"` lists), only when a stage still has no
+  `FIRST_ADMIN_PASSWORD` in GitHub. Both are checked before anything is written. Bootstrap never makes a folder.
+- **`--dry-run`** still makes real reads (`neonctl`, `gh`, `pass-cli` lists, `cf` gets) and, for the cache rule, a real
+  `cf ... --validate-only` call that Cloudflare checks and saves nothing from. `cf`'s other writes get `--dry-run`, and
+  the `neonctl`, `gh` and `pass-cli` writes are printed with `(dry run, not run)` and not run. No secret is minted or
+  written.
+- **Output it cannot read** stops the run: the lists `pass-cli` and `gh` print are checked for the keys bootstrap reads,
+  and an unexpected shape fails with the key path and the type found, never a value. Read as empty, it would mint a
+  second login or leave a broader deployment policy in place.
+
 ## Workflow actions
 
 The toolkit repo ships two composite actions for a product's own workflows. Pin each by the full SHA of the commit
