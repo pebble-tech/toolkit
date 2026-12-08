@@ -1,0 +1,58 @@
+{
+  "name": "@pebbletech/cms-site",
+  "version": "0.0.0",
+  "description": "The site side of the Pebble CMS wire, with no peers: signed purge and preview, the containment Vite plugin and the pebble-site-guard repository guards",
+  "keywords": [
+    "containment",
+    "payload",
+    "pebbletech"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pebble-tech/toolkit.git",
+    "directory": "packages/cms-site"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "bin": {
+    "pebble-site-guard": "./bin/pebble-site-guard.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "import": "./dist/vite.js",
+      "default": "./dist/vite.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "scripts"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc --project tsconfig.build.json",
+    "prepack": "\"$npm_execpath\" run build"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vite": "8.3.5",
+    "vitest": "catalog:"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -66,9 +66,11 @@ test('the main entry imports and builds a config without Next.js', { timeout: 60
 });
 
 test(
-  '@pebbletech/cms/site imports nothing but Node built-ins, so the marketing app needs no Payload',
+  '@pebbletech/cms/site imports nothing but Node built-ins and @pebbletech/cms-site, so the marketing app needs no Payload',
   { timeout: 60_000 },
   () => {
-    expect(importRefusing('site.js', '^(?!node:|\\.|/|file:)', 'typeof m.verifyPurgeRequest')).toBe('function');
+    expect(
+      importRefusing('site.js', '^(?!node:|@pebbletech/cms-site$|\\.|/|file:)', 'typeof m.verifyPurgeRequest')
+    ).toBe('function');
   }
 );
