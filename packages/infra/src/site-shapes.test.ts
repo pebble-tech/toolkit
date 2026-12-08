@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { branchPolicies, passFolderIds, passItems } from './site-shapes.js';
+import { assertOnePage, branchPolicies, passFolderIds, passItems } from './site-shapes.js';
 
 const fixture = (name: string): unknown =>
   JSON.parse(readFileSync(path.join(import.meta.dirname, 'fixtures', name), 'utf8'));
@@ -98,5 +98,24 @@ describe('gh deployment branch policies', () => {
     const text = message(() => branchPolicies(shape));
     expect(text).toMatch(expected);
     expect(text).not.toContain(SECRET);
+  });
+});
+
+describe('cf list paging (result_info on stderr)', () => {
+  it.each([
+    ['one page', 'result_info: {"page":1,"per_page":20,"count":3,"total_count":3,"total_pages":1}\n'],
+    ['a count only', '{"count":2}'],
+    ['no result_info', ''],
+    ['stderr that is not JSON', 'warning: {not json}\n'],
+  ])('accepts %s', (_, stderr) => {
+    expect(message(() => assertOnePage('cf x list', stderr))).toBe('');
+  });
+
+  it.each([
+    ['more pages', '{"page":1,"count":20,"total_count":45,"total_pages":3}'],
+    ['a total beyond the count', 'result_info: {"count":1,"total_count":2}'],
+  ])('refuses %s, naming only the numbers', (_, stderr) => {
+    const text = message(() => assertOnePage('cf x list', stderr));
+    expect(text).toContain('cf x list: the list has more than one page');
   });
 });

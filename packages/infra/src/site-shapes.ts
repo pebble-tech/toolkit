@@ -90,3 +90,31 @@ export function branchPolicies(pages: unknown): BranchPolicy[] {
     });
   });
 }
+
+/**
+ * The `result_info` a `cf` list command prints on stderr (the Cloudflare API's paging: `page`, `per_page`, `count`,
+ * `total_count`, `total_pages`). A list that has more pages than the one on stdout stops the run: `cf`'s paging flags
+ * are not checked, and a record or account past the first page would read as missing. Stderr that holds no such object
+ * (or no counts) is not a refusal; the message carries the numbers only.
+ */
+export function assertOnePage(what: string, stderr: string): void {
+  const text = /\{[\s\S]*\}/.exec(stderr)?.[0];
+  if (text === undefined) return;
+  let info: unknown;
+  try {
+    info = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (!isObject(info)) return;
+  const { count, total_count: total, total_pages: pages } = info;
+  const more =
+    (typeof pages === 'number' && pages > 1) ||
+    (typeof total === 'number' && typeof count === 'number' && total > count);
+  if (more) {
+    throw new Error(
+      `${what}: the list has more than one page (count ${String(count)}, total ${String(total)}, pages ${String(pages)}); ` +
+        'bootstrap reads one page and stops rather than treat the rest as missing. Nothing was written'
+    );
+  }
+}

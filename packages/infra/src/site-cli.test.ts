@@ -1,6 +1,6 @@
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   assertBootstrapHostname,
   bootstrap,
+  lockPath,
   mediaCacheRuleBody,
   RELEASE_TAGS,
   STAGES,
@@ -113,6 +114,8 @@ function harness(
         PATH: `${fakeBin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
         FAKE_STATE: state,
         FAKE_LOG: log,
+        // The run's lock file and scratch files go here, so no two tests share a lock.
+        TMPDIR: dir,
         // The run-time Proton Pass inputs; a test that needs them absent sets them to ''.
         PASS_VAULT_NAME: 'Test Vault',
         PASS_FOLDER_ID: 'fold-pw',
@@ -502,6 +505,8 @@ describe.concurrent('the media hosts cache rule', () => {
     expect(res.status).not.toBe(0);
     expect(res.stderr).toContain('cache-settings ruleset must exist');
     expect(writes(h)).toEqual([]);
+    // "nothing was written" is true: the ruleset is read with the other reads, before Neon, R2, DNS or a secret.
+    expect(h.calls().filter(isWrite)).toEqual([]);
   });
 
   it('in a dry run prints the exact rule, asks Cloudflare to validate it (--validate-only) and changes nothing', () => {
@@ -794,7 +799,7 @@ describe.concurrent('the Cloudflare account pin', () => {
   it('refuses a leftover passFolderId before running anything', () => {
     const leftover = { ...CONFIG, passFolderId: 'fold-pw' } as SiteConfig;
     const calls: string[] = [];
-    const sh = { dryRun: false, run: (cmd: string) => (calls.push(cmd), { status: 0, stdout: '[]' }) };
+    const sh = { dryRun: false, run: (cmd: string) => (calls.push(cmd), { status: 0, stdout: '[]', stderr: '' }) };
     expect(() => bootstrap(leftover, sh, () => {})).toThrow(/passFolderId is no longer read/);
     expect(calls).toEqual([]);
   });
@@ -909,6 +914,50 @@ describe.concurrent('pebble-infra site usage', () => {
     expect(res.status).toBe(2);
     expect(res.stderr).toContain(message);
     expect(res.stderr).toContain('usage: pebble-infra site <bootstrap|domains>');
+  });
+});
+
+describe.concurrent('a review round: output size, overlapping runs, paged lists', () => {
+  it('reads a vault listing larger than 1 MiB, which spawnSync would otherwise cut off', () => {
+    const big = { id: 'item-big', folder_id: 'fold-ip', title: 'Another login', note: 'x'.repeat(1_500_000) };
+    const h = harness({ pass: { folders: TREE, items: [big] } });
+    const res = h.run();
+    expect(res.stderr).toBe('');
+    expect(res.status).toBe(0);
+    expect(
+      (JSON.parse(h.stateNow()) as { pass: PassState }).pass.items.filter((i) => i.password !== undefined)
+    ).toHaveLength(2);
+  });
+
+  it('refuses to run while another bootstrap holds the lock for the repository, writing nothing', () => {
+    const h = harness();
+    writeFileSync(lockPath(CONFIG.repo, h.dir), '');
+    const res = h.run();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain(`another bootstrap run for ${CONFIG.repo} holds`);
+    expect(h.calls()).toEqual([]);
+  });
+
+  it('takes no lock for a dry run, and frees the lock after a run that succeeds or stops', () => {
+    const h = harness();
+    const lock = lockPath(CONFIG.repo, h.dir);
+    writeFileSync(lock, '');
+    expect(h.run('--dry-run').status).toBe(0);
+    rmSync(lock);
+    expect(h.run().status).toBe(0);
+    expect(existsSync(lock)).toBe(false);
+    // A run that stops partway (the fake cf signs in to another account) frees it too.
+    expect(h.runWith({ FAKE_CF_ACCOUNT: OTHER_ACCOUNT }).status).toBe(1);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it('stops, writing nothing, when a cf list has more pages than the one it printed', () => {
+    const paged = JSON.stringify({ page: 1, per_page: 1, count: 1, total_count: 2, total_pages: 2 });
+    const h = harness();
+    const res = h.runWith({ FAKE_CF_RESULT_INFO: paged });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('cf accounts list: the list has more than one page');
+    expect(h.calls().filter(isWrite)).toEqual([]);
   });
 });
 

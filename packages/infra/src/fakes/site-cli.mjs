@@ -19,7 +19,8 @@ const opt = (name) => args[args.indexOf(name) + 1];
 const out = (value) => process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value));
 const listed = (value) => {
   out(value);
-  process.stderr.write(`result_info: ${JSON.stringify({ count: value.length })}\n`);
+  // FAKE_CF_RESULT_INFO: the paging cf reports for this list, when it is not the whole list on one page.
+  process.stderr.write(`result_info: ${process.env.FAKE_CF_RESULT_INFO ?? JSON.stringify({ count: value.length })}\n`);
 };
 const dry = args.includes('--dry-run') || args.includes('--validate-only');
 const save = () => dry || writeFileSync(process.env.FAKE_STATE, JSON.stringify(state));

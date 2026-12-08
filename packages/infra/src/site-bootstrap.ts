@@ -29,12 +29,12 @@
 // No client repo gets a Cloudflare token.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { branchPolicies, passFolderIds, passItems } from './site-shapes.js';
+import { assertOnePage, branchPolicies, passFolderIds, passItems } from './site-shapes.js';
 
 export interface SiteConfig {
   product: string;
@@ -69,6 +69,7 @@ export const MARKETING_ENVIRONMENTS = ['preview-marketing', 'staging-marketing']
 // Release tags are dated, YYYYMMDD-NNN (20261127-001), as base-app's; production also deploys from them. GitHub reads
 // the rule as a Ruby `File.fnmatch` glob, which has no repeat count: one `[0-9]` per digit.
 export const RELEASE_TAGS = '[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9]';
+const MAX_OUTPUT = 256 * 1024 * 1024;
 const DRY_PROJECT = '<new neon project>';
 // Where the first admin's logins go, given when bootstrap runs (PASS_VAULT_NAME, PASS_FOLDER_ID): never committed.
 export interface PassInputs {
@@ -154,6 +155,7 @@ export function bucketName(config: SiteConfig, stage: Stage): string {
 interface RunResult {
   status: number;
   stdout: string;
+  stderr: string;
 }
 
 interface RunOptions {
@@ -188,7 +190,7 @@ export function processRunner(
       log(
         `${skip ? '(dry run, not run) ' : ''}$ ${cmd} ${argv.join(' ')}${opts.input === undefined ? '' : ' < (value)'}`
       );
-      if (skip) return { status: 0, stdout: '' };
+      if (skip) return { status: 0, stdout: '', stderr: '' };
       // cf prints result_info on stderr for list commands; only stdout is parsed, and neither is shown on success.
       const childEnv = cmd === 'cf' ? { ...env, CLOUDFLARE_ACCOUNT_ID: cloudflareAccountId } : env;
       const res = spawnSync(cmd, argv, {
@@ -196,6 +198,8 @@ export function processRunner(
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'pipe'],
         env: childEnv,
+        // A vault's item list can pass spawnSync's 1 MiB default, which would fail the call as if the CLI had.
+        maxBuffer: MAX_OUTPUT,
       });
       if (res.status !== 0 && !opts.allowFail) {
         // stderr may echo arguments, never stdin; stdout is not shown, since it can hold a secret.
@@ -203,7 +207,7 @@ export function processRunner(
           `${cmd} ${args.slice(0, 3).join(' ')} failed (exit ${res.status}): ${(res.stderr ?? '').slice(0, 500)}`
         );
       }
-      return { status: res.status ?? 1, stdout: res.stdout ?? '' };
+      return { status: res.status ?? 1, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
     },
   };
 }
@@ -232,6 +236,15 @@ function json<T>(text: string, what: string): T {
   } catch {
     throw new Error(`${what}: expected JSON on stdout`);
   }
+}
+
+// A `cf` list: a bare JSON array on stdout, and result_info on stderr, which says whether stdout holds every page.
+function cfList<T>(sh: Runner, what: string, args: string[]): T[] {
+  const res = sh.run('cf', args);
+  const rows = json<unknown>(res.stdout, what);
+  if (!Array.isArray(rows)) throw new Error(`${what}: expected a JSON array`);
+  assertOnePage(what, res.stderr);
+  return rows as T[];
 }
 
 class Bootstrap {
@@ -418,16 +431,13 @@ class Bootstrap {
   }
 
   zoneId(): string {
-    const zones = json<ZoneRow[]>(
-      this.sh.run('cf', ['zones', 'list', '--name', this.config.apex]).stdout,
-      'cf zones list'
-    );
+    const zones = cfList<ZoneRow>(this.sh, 'cf zones list', ['zones', 'list', '--name', this.config.apex]);
     return zoneIn(zones, this.config.apex, this.config.cloudflareAccountId);
   }
 
   accountId(): string {
     const pinned = this.config.cloudflareAccountId;
-    const accounts = json<{ id: string }[]>(this.sh.run('cf', ['accounts', 'list']).stdout, 'cf accounts list');
+    const accounts = cfList<{ id: string }>(this.sh, 'cf accounts list', ['accounts', 'list']);
     if (!accounts.some((a) => a.id === pinned))
       throw new Error(
         `cf is not signed in to the Cloudflare account ${pinned} that site.json pins; nothing was written`
@@ -500,12 +510,15 @@ class Bootstrap {
       if (host === this.config.apex || host === `www.${this.config.apex}`) {
         throw new Error(`site.json names ${host}: no code here makes DNS for the apex or www`);
       }
-      // A bare JSON array on stdout (cf writes result_info to stderr, which is not parsed).
-      const records = json<{ name: string; type: string; content?: string }[]>(
-        this.sh.run('cf', ['dns', 'records', 'list', '-z', zoneId, '--name', host]).stdout,
-        'cf dns records list'
-      );
-      if (!Array.isArray(records)) throw new Error('cf dns records list: expected a JSON array');
+      const records = cfList<{ name: string; type: string; content?: string }>(this.sh, 'cf dns records list', [
+        'dns',
+        'records',
+        'list',
+        '-z',
+        zoneId,
+        '--name',
+        host,
+      ]);
       const existing = records.find((r) => r.name === host);
       if (existing) {
         if (existing.type !== 'CNAME' || existing.content !== VERCEL_CNAME) {
@@ -526,10 +539,8 @@ class Bootstrap {
   // `ref`) is ever created or updated, one call each, and the ruleset is never replaced. Equal rule: no call that writes.
   // The ruleset must already exist (Cloudflare makes it with the zone's first cache rule); if it does not, this stops
   // rather than guessing, because making it is a PUT of the whole ruleset.
-  mediaCacheRule(zoneId: string) {
-    const rule = mediaCacheRuleBody(this.config);
-    for (const stage of STAGES) assertBootstrapHostname(hostnames(this.config, stage).media, this.config, stage);
-    this.log(`# media cache rule ${rule.ref}: ${JSON.stringify(rule)}`);
+  // The read, before anything is written: a zone with no cache-settings ruleset stops the run with nothing changed.
+  cacheRuleset(zoneId: string): { id: string; rules: ({ id: string; ref?: string } & Record<string, unknown>)[] } {
     const res = this.sh.run('cf', ['rulesets', 'entrypoint', 'get', CACHE_PHASE, '-z', zoneId], { allowFail: true });
     if (res.status !== 0) {
       throw new Error(
@@ -541,7 +552,17 @@ class Bootstrap {
     if (typeof set?.id !== 'string' || (set.rules !== undefined && !Array.isArray(set.rules))) {
       throw new Error('cf rulesets entrypoint get: expected a ruleset with an id and a rules list');
     }
-    const rules = (set.rules ?? []) as ({ id: string; ref?: string } & Record<string, unknown>)[];
+    return { id: set.id, rules: (set.rules ?? []) as ({ id: string; ref?: string } & Record<string, unknown>)[] };
+  }
+
+  mediaCacheRule(
+    zoneId: string,
+    set: { id: string; rules: ({ id: string; ref?: string } & Record<string, unknown>)[] }
+  ) {
+    const rule = mediaCacheRuleBody(this.config);
+    for (const stage of STAGES) assertBootstrapHostname(hostnames(this.config, stage).media, this.config, stage);
+    this.log(`# media cache rule ${rule.ref}: ${JSON.stringify(rule)}`);
+    const rules = set.rules;
     const existing = rules.find((r) => r.ref === rule.ref);
     if (!existing) {
       this.sh.run('cf', ['rulesets', 'rules', 'create', set.id, '-z', zoneId, '--body', JSON.stringify(rule)], {
@@ -708,6 +729,7 @@ class Bootstrap {
         environments.has(stage.github) ? this.ghSecretNames(stage.github) : new Set<string>(),
       ])
     );
+    const cacheRuleset = this.cacheRuleset(zoneId);
     this.passCheck(STAGES.filter((stage) => !existing.get(stage.github)!.has('FIRST_ADMIN_PASSWORD')));
     const projectId = this.neonProject();
     this.neonBranches(projectId);
@@ -727,7 +749,7 @@ class Bootstrap {
       this.setVariable(stage.github, 'FIRST_ADMIN_EMAIL', this.config.firstAdminEmail);
       this.firstAdminPassword(stage, secrets);
     }
-    this.mediaCacheRule(zoneId);
+    this.mediaCacheRule(zoneId, cacheRuleset);
     for (const name of MARKETING_ENVIRONMENTS) {
       this.log(`# ${name}`);
       this.environment(name, false);
@@ -803,7 +825,7 @@ export async function domains(config: SiteConfig, sh: Runner, log: (line: string
     return { status: res.status, body: body as Record<string, unknown> };
   };
 
-  const zones = json<ZoneRow[]>(sh.run('cf', ['zones', 'list', '--name', apex]).stdout, 'cf zones list');
+  const zones = cfList<ZoneRow>(sh, 'cf zones list', ['zones', 'list', '--name', apex]);
   const zoneId = zoneIn(zones, apex, config.cloudflareAccountId);
   const txtName = `_vercel.${apex}`;
   const ours = (host: string) => host === apex || host.endsWith(`.${apex}`);
@@ -857,11 +879,15 @@ export async function domains(config: SiteConfig, sh: Runner, log: (line: string
         if (!value.startsWith(`vc-domain-verify=${host},`)) {
           throw new Error(`${host}: the TXT value Vercel returned is not vc-domain-verify=${host},…`);
         }
-        const records = json<{ name: string; type: string; content?: string }[]>(
-          sh.run('cf', ['dns', 'records', 'list', '-z', zoneId, '--name', txtName]).stdout,
-          'cf dns records list'
-        );
-        if (!Array.isArray(records)) throw new Error('cf dns records list: expected a JSON array');
+        const records = cfList<{ name: string; type: string; content?: string }>(sh, 'cf dns records list', [
+          'dns',
+          'records',
+          'list',
+          '-z',
+          zoneId,
+          '--name',
+          txtName,
+        ]);
         const unquote = (text = '') => text.replace(/^"|"$/g, '');
         if (records.some((rec) => rec.type === 'TXT' && unquote(rec.content) === value)) {
           log(`# ${project} ${host}: TXT ${txtName} is already there`);
@@ -914,6 +940,31 @@ export interface SiteIo {
   stderr: (text: string) => void;
 }
 
+/**
+ * One real bootstrap run per repository on this machine. A run that mints an R2 token and then stores its two halves in
+ * two calls must not overlap another that found the same secrets missing: each would store half of a different token, and
+ * a rerun, seeing both names, would trust the pair. The lock is an exclusive-create file; a run that crashed leaves it,
+ * and the error says to delete it once no other run is going. It does not cover a second machine.
+ */
+export function lockPath(repo: string, tmp: string): string {
+  return path.join(tmp, `pebble-site-bootstrap-${repo.replace(/[^A-Za-z0-9]+/g, '-')}.lock`);
+}
+
+function acquireLock(file: string, repo: string): () => void {
+  let fd: number;
+  try {
+    fd = openSync(file, 'wx', 0o600);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    throw new Error(
+      `another bootstrap run for ${repo} holds ${file}: two runs that find the R2 key missing would store halves of ` +
+        'different keys. Wait for it; if none is running (an earlier run crashed), delete that file. Nothing was run'
+    );
+  }
+  closeSync(fd);
+  return () => unlinkSync(file);
+}
+
 /** `pebble-infra site ...`: resolves to the process exit code (2 for a usage error). */
 export async function siteMain(argv: string[], io: SiteIo): Promise<number> {
   let parsed;
@@ -959,10 +1010,16 @@ export async function siteMain(argv: string[], io: SiteIo): Promise<number> {
       return 0;
     }
     const sh = processRunner(dryRun, log, config.cloudflareAccountId, io.env);
-    bootstrap(config, sh, log, {
-      vault: io.env.PASS_VAULT_NAME?.trim() || undefined,
-      folderId: io.env.PASS_FOLDER_ID?.trim() || undefined,
-    });
+    // A dry run mints and stores nothing, so it needs no lock.
+    const release = dryRun ? () => {} : acquireLock(lockPath(config.repo, tmpdir()), config.repo);
+    try {
+      bootstrap(config, sh, log, {
+        vault: io.env.PASS_VAULT_NAME?.trim() || undefined,
+        folderId: io.env.PASS_FOLDER_ID?.trim() || undefined,
+      });
+    } finally {
+      release();
+    }
     return 0;
   } catch (error) {
     io.stderr(`${error instanceof Error ? error.message : `site ${command} failed`}\n`);
