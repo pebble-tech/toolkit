@@ -1,0 +1,34 @@
+{
+  "items": [
+    {
+      "id": "item-synthetic-1",
+      "share_id": "share-synthetic-1",
+      "vault_id": "vault-synthetic-1",
+      "folder_id": "fold-pw",
+      "content": {
+        "title": "CMS Pebbletech Staging Admin",
+        "note": "",
+        "content": {
+          "Login": {
+            "email": "admin@pebbletech.my",
+            "username": "",
+            "password": "SYNTHETIC-PASSWORD-must-never-be-printed",
+            "urls": ["https://cms-pebbletech-stg.pebbletech.my/admin"],
+            "totp_uri": ""
+          }
+        }
+      }
+    },
+    {
+      "id": "item-synthetic-2",
+      "share_id": "share-synthetic-1",
+      "vault_id": "vault-synthetic-1",
+      "folder_id": "fold-ip",
+      "content": {
+        "title": "Another login",
+        "note": "",
+        "content": { "Login": { "email": "", "username": "someone", "password": "SYNTHETIC-OTHER", "urls": [], "totp_uri": "" } }
+      }
+    }
+  ]
+}
