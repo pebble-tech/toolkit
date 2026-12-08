@@ -21,7 +21,9 @@ export function createRestClient({ handlers, origin = 'http://cms.test' }: RestC
     const slug = path
       .split('?')[0]!
       .replace(/^\/api\//, '')
-      .split('/');
+      .split('/')
+      // Next hands a route its params decoded, and Payload encodes each segment itself before routing.
+      .map(decodeURIComponent);
     return handler(new Request(`${origin}${path}`, { method, ...init }), { params: Promise.resolve({ slug }) });
   };
   const json = (body: unknown, headers: Headers): RequestInit => ({

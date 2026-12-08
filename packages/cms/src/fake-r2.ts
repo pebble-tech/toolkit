@@ -36,8 +36,9 @@ export function startFakeR2(options: FakeR2Options = {}): Promise<Server> {
       const path = decodeURIComponent(url.pathname);
       if (path.startsWith('/__control/')) {
         if (path === '/__control/keys') {
-          const prefix = `/${bucket}/${url.searchParams.get('prefix') ?? ''}`;
-          const keys = [...objects.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(bucket.length + 2));
+          const asked = url.searchParams.get('bucket') ?? bucket;
+          const prefix = `/${asked}/${url.searchParams.get('prefix') ?? ''}`;
+          const keys = [...objects.keys()].filter((k) => k.startsWith(prefix)).map((k) => k.slice(asked.length + 2));
           res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(keys.sort()));
           return;
         }
@@ -48,6 +49,12 @@ export function startFakeR2(options: FakeR2Options = {}): Promise<Server> {
         return;
       }
       if (req.method === 'PUT') {
+        // S3's conditional write: `If-None-Match: *` refuses to replace a key that is already there.
+        if (req.headers['if-none-match'] === '*' && objects.has(path)) {
+          res.writeHead(412, { 'content-type': 'application/xml' });
+          res.end('<Error><Code>PreconditionFailed</Code></Error>');
+          return;
+        }
         objects.set(path, Buffer.concat(chunks));
         res.writeHead(200, { etag: '"fake-etag"' });
         res.end();
@@ -112,7 +119,9 @@ export function fakeR2Client(options: { port?: number; bucket?: string; fetch?: 
     },
     async keys(prefix = '') {
       return (await (
-        await fetchImpl(`${origin}/__control/keys?prefix=${encodeURIComponent(prefix)}`)
+        await fetchImpl(
+          `${origin}/__control/keys?bucket=${encodeURIComponent(bucket)}&prefix=${encodeURIComponent(prefix)}`
+        )
       ).json()) as string[];
     },
     async failDeletes(on, only = '') {

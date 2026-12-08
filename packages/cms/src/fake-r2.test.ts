@@ -67,6 +67,26 @@ describe('the fake R2', () => {
     expect(await r2.keys()).toEqual([]);
   });
 
+  test('a conditional PUT (If-None-Match: *) refuses to replace a key that exists', async () => {
+    const { url, r2 } = await start();
+    const put = (body: string, headers: Record<string, string> = {}) =>
+      fetch(`${url}/test-bucket/a.png`, { method: 'PUT', body, headers });
+    expect((await put('first', { 'if-none-match': '*' })).status).toBe(200);
+    const again = await put('second', { 'if-none-match': '*' });
+    expect(again.status).toBe(412);
+    expect(await again.text()).toContain('PreconditionFailed');
+    expect((await r2.get('a.png'))?.toString()).toBe('first');
+    expect((await put('third')).status).toBe(200);
+    expect((await r2.get('a.png'))?.toString()).toBe('third');
+  });
+
+  test('a client lists the bucket it names, not the one the server was started with', async () => {
+    const { url, port } = await start('server-bucket');
+    await fetch(`${url}/client-bucket/a.png`, { method: 'PUT', body: 'x' });
+    expect(await fakeR2Client({ port, bucket: 'client-bucket' }).keys()).toEqual(['a.png']);
+    expect(await fakeR2Client({ port, bucket: 'server-bucket' }).keys()).toEqual([]);
+  });
+
   test('serves the bucket it is given and nothing in another', async () => {
     const { url, r2 } = await start('other-bucket');
     await fetch(`${url}/other-bucket/a.png`, { method: 'PUT', body: 'x' });

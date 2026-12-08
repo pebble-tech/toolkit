@@ -46,6 +46,13 @@ describe('createRestClient', () => {
     expect(del.seen[0]).toMatchObject({ method: 'DELETE', slug: ['pages', '3'] });
   });
 
+  test('hands the handler decoded slug segments, as Next does, so Payload does not encode them twice', async () => {
+    const get = recorder();
+    const rest = createRestClient({ handlers: { GET: get.handler } });
+    await rest.get('/api/pages/a%20b%25c?depth=1');
+    expect(get.seen[0]!.slug).toEqual(['pages', 'a b%c']);
+  });
+
   test('sends a multipart form without forcing a content type, and uses the origin it is given', async () => {
     const post = recorder();
     const rest = createRestClient({ handlers: { POST: post.handler }, origin: 'http://localhost:3000' });
