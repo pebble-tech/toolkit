@@ -8,13 +8,16 @@ stay in each client's `apps/cms`.
 pnpm add @pebbletech/cms payload @payloadcms/db-postgres @payloadcms/storage-s3 @payloadcms/richtext-lexical
 ```
 
-Node `>=24.22.3`. The Payload packages are peer dependencies, marked optional so that `apps/marketing` can install this
-package for `@pebbletech/cms/site` without pulling Payload in. The main entry imports no Next.js.
+Node `>=24.22.3`. The Payload packages are peer dependencies, marked optional. The main entry imports no Next.js.
+
+`apps/marketing` and `@site/content` should use [`@pebbletech/cms-site`](../cms-site/README.md) instead of
+`@pebbletech/cms/site`: it has no peers, so the site's containment guards (`pebble-site-guard`) need no exemption for
+it, and they refuse `@pebbletech/cms` outside `apps/cms`.
 
 | Entry | For | Imports |
 |---|---|---|
 | `@pebbletech/cms` | `apps/cms` | Payload and its adapters |
-| `@pebbletech/cms/site` | `apps/marketing` and `@site/content`: verify a purge or preview link, cache tags | `node:crypto` only |
+| `@pebbletech/cms/site` | the same as `@pebbletech/cms-site`, kept for compatibility: verify a purge or preview link, cache tags | `@pebbletech/cms-site` (`node:crypto` only) |
 | `@pebbletech/cms/testing` | `apps/cms` tests: local-server guards, a fake R2, a REST client | `node:` built-ins only |
 
 ## Config

@@ -87,6 +87,13 @@ describe('the fake R2', () => {
     expect(await fakeR2Client({ port, bucket: 'server-bucket' }).keys()).toEqual([]);
   });
 
+  test('a selective delete failure matches the key when the request names a shorter bucket than the server', async () => {
+    const { url, r2 } = await start('a-much-longer-bucket');
+    await fetch(`${url}/b/photos/a-600x.jpg`, { method: 'PUT', body: 'x' });
+    await r2.failDeletes(true, 'photos/a-600x');
+    expect((await fetch(`${url}/b/photos/a-600x.jpg`, { method: 'DELETE' })).status).toBe(500);
+  });
+
   test('serves the bucket it is given and nothing in another', async () => {
     const { url, r2 } = await start('other-bucket');
     await fetch(`${url}/other-bucket/a.png`, { method: 'PUT', body: 'x' });
