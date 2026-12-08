@@ -1009,7 +1009,8 @@ export async function siteMain(argv: string[], io: SiteIo): Promise<number> {
       await domains(config, sh, log, { token, apiUrl: io.env.VERCEL_API_URL });
       return 0;
     }
-    const sh = processRunner(dryRun, log, config.cloudflareAccountId, io.env);
+    // Every mode: no neonctl, cf, gh or pass-cli this run starts inherits VERCEL_TOKEN, exported or not.
+    const sh = processRunner(dryRun, log, config.cloudflareAccountId, childEnv);
     // A dry run mints and stores nothing, so it needs no lock.
     const release = dryRun ? () => {} : acquireLock(lockPath(config.repo, tmpdir()), config.repo);
     try {

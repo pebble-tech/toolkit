@@ -961,6 +961,21 @@ describe.concurrent('a review round: output size, overlapping runs, paged lists'
   });
 });
 
+describe.concurrent('VERCEL_TOKEN reaches only the Vercel API call', () => {
+  const EXPORTED = 'SECRET-EXPORTED-VERCEL-TOKEN';
+
+  it('is seen by no neonctl, cf, gh or pass-cli in a real run or a dry run (domains has its own test)', async () => {
+    const real = harness();
+    expect(real.runWith({ VERCEL_TOKEN: EXPORTED }).status).toBe(0);
+    const dry = harness();
+    expect(dry.runWith({ VERCEL_TOKEN: EXPORTED }, '--dry-run').status).toBe(0);
+    const calls = [...real.calls(), ...dry.calls()] as { sawToken?: boolean }[];
+    expect(calls.length).toBeGreaterThan(50);
+    expect(calls.filter((c) => c.sawToken)).toEqual([]);
+    expect(real.calls().some((c) => JSON.stringify(c).includes(EXPORTED))).toBe(false);
+  });
+});
+
 describe.concurrent('assertBootstrapHostname', () => {
   const [staging, production] = STAGES as [(typeof STAGES)[0], (typeof STAGES)[0]];
 

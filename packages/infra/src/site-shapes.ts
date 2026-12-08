@@ -94,27 +94,34 @@ export function branchPolicies(pages: unknown): BranchPolicy[] {
 /**
  * The `result_info` a `cf` list command prints on stderr (the Cloudflare API's paging: `page`, `per_page`, `count`,
  * `total_count`, `total_pages`). A list that has more pages than the one on stdout stops the run: `cf`'s paging flags
- * are not checked, and a record or account past the first page would read as missing. Stderr that holds no such object
- * (or no counts) is not a refusal; the message carries the numbers only.
+ * are not checked, and a record or account past the first page would read as missing.
+ *
+ * NOT VERIFIED: the real format of cf's stderr is still to be captured on the Mac (WEB-88 PR). Nothing here guesses at it
+ * beyond this: each stderr line is read on its own, from its first `{` to the end of the line; a line that is a JSON
+ * object, or holds one under `result_info`, is read for the counts; every other line (a warning, a stray brace) is
+ * skipped. Any line that says there is more than one page stops the run. Stderr with no such line is not a refusal.
  */
 export function assertOnePage(what: string, stderr: string): void {
-  const text = /\{[\s\S]*\}/.exec(stderr)?.[0];
-  if (text === undefined) return;
-  let info: unknown;
-  try {
-    info = JSON.parse(text);
-  } catch {
-    return;
-  }
-  if (!isObject(info)) return;
-  const { count, total_count: total, total_pages: pages } = info;
-  const more =
-    (typeof pages === 'number' && pages > 1) ||
-    (typeof total === 'number' && typeof count === 'number' && total > count);
-  if (more) {
-    throw new Error(
-      `${what}: the list has more than one page (count ${String(count)}, total ${String(total)}, pages ${String(pages)}); ` +
-        'bootstrap reads one page and stops rather than treat the rest as missing. Nothing was written'
-    );
+  for (const line of stderr.split(/\r?\n/)) {
+    const start = line.indexOf('{');
+    if (start === -1) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line.slice(start));
+    } catch {
+      continue;
+    }
+    const info = isObject(parsed) && isObject(parsed.result_info) ? parsed.result_info : parsed;
+    if (!isObject(info)) continue;
+    const { count, total_count: total, total_pages: pages } = info;
+    const more =
+      (typeof pages === 'number' && pages > 1) ||
+      (typeof total === 'number' && typeof count === 'number' && total > count);
+    if (more) {
+      throw new Error(
+        `${what}: the list has more than one page (count ${String(count)}, total ${String(total)}, pages ${String(pages)}); ` +
+          'bootstrap reads one page and stops rather than treat the rest as missing. Nothing was written'
+      );
+    }
   }
 }

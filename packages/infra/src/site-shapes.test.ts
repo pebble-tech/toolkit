@@ -107,6 +107,7 @@ describe('cf list paging (result_info on stderr)', () => {
     ['a count only', '{"count":2}'],
     ['no result_info', ''],
     ['stderr that is not JSON', 'warning: {not json}\n'],
+    ['a stray brace on another line, and one page', 'warning: {oops\nresult_info: {"count":1,"total_count":1}\n}\n'],
   ])('accepts %s', (_, stderr) => {
     expect(message(() => assertOnePage('cf x list', stderr))).toBe('');
   });
@@ -114,6 +115,8 @@ describe('cf list paging (result_info on stderr)', () => {
   it.each([
     ['more pages', '{"page":1,"count":20,"total_count":45,"total_pages":3}'],
     ['a total beyond the count', 'result_info: {"count":1,"total_count":2}'],
+    ['a stray brace on another line', 'note: {oops\nresult_info: {"count":1,"total_count":2,"total_pages":2}\nend }\n'],
+    ['result_info nested in an object', '{"result_info":{"count":1,"total_pages":3}}'],
   ])('refuses %s, naming only the numbers', (_, stderr) => {
     const text = message(() => assertOnePage('cf x list', stderr));
     expect(text).toContain('cf x list: the list has more than one page');
