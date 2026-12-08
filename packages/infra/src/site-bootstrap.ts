@@ -74,6 +74,20 @@ export function normalizeHosts(config: SiteConfig): SiteConfig {
 
 const lower = (name: string): string => name.toLowerCase();
 
+/**
+ * Vercel's TXT challenge value, `vc-domain-verify=<hostname>,<token>`: the hostname part is a name (compared lower-cased),
+ * the token after the first comma is a value (compared exactly, and written to DNS exactly as Vercel returned it).
+ */
+function sameChallenge(a: string, b: string): boolean {
+  const split = (value: string): [string, string] => {
+    const at = value.indexOf(',');
+    return at === -1 ? [lower(value), ''] : [lower(value.slice(0, at)), value.slice(at + 1)];
+  };
+  const [aHost, aToken] = split(a);
+  const [bHost, bToken] = split(b);
+  return aHost === bHost && aToken === bToken;
+}
+
 export interface Stage {
   github: 'staging' | 'production';
   branch: 'staging' | 'production';
@@ -162,7 +176,8 @@ function sameRule(existing: Record<string, unknown>, wanted: ReturnType<typeof m
     norm({
       ref: r.ref,
       description: r.description,
-      expression: r.expression,
+      // The expression holds hostnames, and nothing else in it is case-sensitive.
+      expression: typeof r.expression === 'string' ? lower(r.expression) : r.expression,
       action: r.action,
       enabled: r.enabled ?? true,
       action_parameters: r.action_parameters,
@@ -557,7 +572,7 @@ class Bootstrap {
       return listed.domains as { domain?: string }[];
     };
     const domains = isNew && this.sh.dryRun ? [] : readDomains();
-    if (!domains.some((d) => d.domain === media)) {
+    if (!domains.some((d) => lower(d.domain ?? '') === media)) {
       this.sh.run(
         'cf',
         [
@@ -600,7 +615,7 @@ class Bootstrap {
       ]);
       const existing = records.find((r) => lower(r.name) === host);
       if (existing) {
-        if (existing.type !== 'CNAME' || existing.content !== VERCEL_CNAME) {
+        if (existing.type !== 'CNAME' || lower(existing.content ?? '') !== VERCEL_CNAME) {
           throw new Error(
             `${host} already has a ${existing.type} record that is not the CNAME to ${VERCEL_CNAME}; fix it by hand`
           );
@@ -953,10 +968,10 @@ export async function domains(config: SiteConfig, sh: Runner, log: (line: string
         if (handMade.has(host)) {
           throw new Error(`${host}: site.json marks it "dns": false; verify it by hand`);
         }
-        if (name !== txtName) {
+        if (lower(name) !== txtName) {
           throw new Error(`${host}: Vercel asks for a TXT record at ${name}; this only makes ${txtName}`);
         }
-        if (!value.startsWith(`vc-domain-verify=${host},`)) {
+        if (!lower(value).startsWith(`vc-domain-verify=${host},`)) {
           throw new Error(`${host}: the TXT value Vercel returned is not vc-domain-verify=${host},…`);
         }
         const records = cfList<{ name: string; type: string; content?: string }>(sh, 'cf dns records list', [
@@ -969,7 +984,7 @@ export async function domains(config: SiteConfig, sh: Runner, log: (line: string
           txtName,
         ]);
         const unquote = (text = '') => text.replace(/^"|"$/g, '');
-        if (records.some((rec) => rec.type === 'TXT' && unquote(rec.content) === value)) {
+        if (records.some((rec) => rec.type === 'TXT' && sameChallenge(unquote(rec.content), value))) {
           log(`# ${project} ${host}: TXT ${txtName} is already there`);
         } else if (sh.dryRun) {
           log(`(dry run) would create TXT ${txtName} ${value} for ${host}`);
@@ -979,7 +994,7 @@ export async function domains(config: SiteConfig, sh: Runner, log: (line: string
         }
       }
       if (!ours(host) || sh.dryRun) continue;
-      const verify = await vercel('POST', `/v9/projects/${project}/domains/${host}/verify`);
+      const verify = await vercel('POST', `/v9/projects/${project}/domains/${domain.name}/verify`);
       const error = verify.body.error as { code?: string; message?: string } | undefined;
       // Only a 400 with an error about the domain (or a 200 not yet verified) means DNS has not caught up; any other
       // answer (auth, rate limit, server) stops the run.

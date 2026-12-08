@@ -49,7 +49,9 @@ const server = createServer((req, res) => {
     // verifyNotYet: the record is in DNS but has not propagated to Vercel yet.
     if (
       !vercel.verifyNotYet &&
-      txt.every((v) => dns.some((r) => r.type === 'TXT' && r.name === v.domain && r.content === v.value))
+      txt.every((v) =>
+        dns.some((r) => r.type === 'TXT' && r.name.toLowerCase() === v.domain.toLowerCase() && r.content === v.value)
+      )
     ) {
       return send(200, { ...domain, verified: true, verification: [] });
     }

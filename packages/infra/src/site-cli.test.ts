@@ -331,6 +331,18 @@ describe.concurrent('the media domains', () => {
     expect(domainCreates(h.calls().slice(first))).toEqual([]);
   });
 
+  it('reuses a media domain whose name the bucket lists in another case', () => {
+    const h = harness();
+    expect(h.run().status).toBe(0);
+    const state = JSON.parse(h.stateNow()) as { domains: Record<string, { domain: string }[]> };
+    for (const list of Object.values(state.domains))
+      for (const entry of list) entry.domain = entry.domain.toUpperCase();
+    writeFileSync(h.state, JSON.stringify(state));
+    const first = h.calls().length;
+    expect(h.run().status).toBe(0);
+    expect(domainCreates(h.calls().slice(first))).toEqual([]);
+  });
+
   it('stops when the domain list cannot be read, and creates no domain', () => {
     const h = harness({ env: { FAKE_CF_DOMAINS_FAIL: '1' } });
     const res = h.run();
@@ -1304,6 +1316,57 @@ describe.concurrent('site domains: Vercel TXT challenges after a deploy', () => 
     expect(res.stderr).toContain('site.json marks it "dns": false; verify it by hand');
     expect(d.txt()).toEqual([]);
     expect(d.requests().filter((r) => r.method === 'POST')).toEqual([]);
+  });
+
+  it("creates a mixed-case domain's TXT challenge with the token as Vercel returned it, and verifies it by that name", async () => {
+    const value = 'vc-domain-verify=Shop.Pebbletech.my,AbC123xYz';
+    const d = await domains({
+      'pebbletech-marketing': [
+        {
+          name: 'Shop.Pebbletech.my',
+          verified: false,
+          verification: [
+            { type: 'TXT', domain: '_Vercel.Pebbletech.my', value, reason: 'pending_domain_verification' },
+          ],
+        },
+      ],
+      'pebbletech-cms': [],
+    });
+    const res = d.run();
+    expect(res.stderr).toBe('');
+    expect(res.status).toBe(0);
+    expect(d.txt()).toEqual([{ name: '_vercel.pebbletech.my', type: 'TXT', content: value }]);
+    expect(d.requests().map((r) => `${r.method} ${r.path}`)).toContain(
+      'POST /v9/projects/pebbletech-marketing/domains/Shop.Pebbletech.my/verify'
+    );
+    expect(res.stdout).toContain('shop.pebbletech.my: verified');
+  });
+
+  it('finds an existing TXT record whose hostname part differs in case, and creates no second one', async () => {
+    const existing = {
+      name: '_vercel.pebbletech.my',
+      type: 'TXT',
+      content: '"vc-domain-verify=shop.pebbletech.my,AbC123xYz"',
+    };
+    const d = await domains(
+      {
+        'pebbletech-marketing': [
+          {
+            name: 'shop.pebbletech.my',
+            verified: false,
+            verification: [
+              { type: 'TXT', domain: '_vercel.pebbletech.my', value: 'vc-domain-verify=Shop.Pebbletech.my,AbC123xYz' },
+            ],
+          },
+        ],
+        'pebbletech-cms': [],
+      },
+      { dns: [existing] }
+    );
+    const res = d.run();
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain('is already there');
+    expect(d.h.calls().filter((c) => c.cli === 'cf' && c.args[0] === 'dns' && c.args[2] === 'create')).toEqual([]);
   });
 
   it('stops when a read fails, writing nothing and showing no token', async () => {
