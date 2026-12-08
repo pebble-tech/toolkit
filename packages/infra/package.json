@@ -35,10 +35,11 @@
   },
   "files": [
     "dist",
-    "placeholder"
+    "placeholder",
+    "workflows"
   ],
   "scripts": {
-    "build": "rm -rf dist && tsc --project tsconfig.build.json",
+    "build": "rm -rf dist workflows && tsc --project tsconfig.build.json && mkdir workflows && cp ../../.github/workflows/site-ci.yml ../../.github/workflows/site-deploy-staging.yml ../../.github/workflows/site-deploy-production.yml ../../.github/workflows/site-preview-production.yml workflows/",
     "prepack": "\"$npm_execpath\" run build"
   },
   "dependencies": {

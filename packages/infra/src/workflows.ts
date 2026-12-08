@@ -4,15 +4,16 @@
  * before `up`. Every product fact comes from the caller; the rules never ask for a job graph or a trigger. The helper
  * reads a narrow, documented subset of workflow text and fails, naming the rule and job, on anything outside it.
  */
-import { readFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
 import type { EntriesModule } from './config.js';
 import { deployState, githubEnvironment, type DeployEnv, type StageKind } from './stage.js';
 
-/** `stack`, `state`, `secrets`, `lock`, `concurrency` or `migrate`: the rule a violation breaks. */
-export type WorkflowRule = 'stack' | 'state' | 'secrets' | 'lock' | 'concurrency' | 'migrate';
+/** `stack`, `state`, `secrets`, `lock`, `concurrency`, `migrate` or `call`: the rule a violation breaks. */
+export type WorkflowRule = 'stack' | 'state' | 'secrets' | 'lock' | 'concurrency' | 'migrate' | 'call';
 
 export interface WorkflowViolation {
   rule: WorkflowRule;
@@ -49,6 +50,30 @@ export interface WorkflowChecks {
    * state credentials), by `<workflow file>#<job>`: `{ 'release.yml#deploy': ['prod'] }`.
    */
   stacks?: Readonly<Record<string, readonly string[]>>;
+  /**
+   * The directory holding the toolkit's shared site workflows a caller job's `uses:` names. Unset, the copies this
+   * package ships (`toolkitWorkflowPath`), which are the files at the commit tagged with its version.
+   */
+  toolkitWorkflows?: string;
+}
+
+/**
+ * The toolkit's reusable workflows that run `pebble-infra` on a stack. A product job calling one of them by
+ * `uses: pebble-tech/toolkit/.github/workflows/<file>@<sha>` is checked as the called jobs, with the caller's inputs
+ * written in and its secrets renamed to the names it passes.
+ */
+export const SHARED_WORKFLOWS = [
+  'site-ci.yml',
+  'site-deploy-staging.yml',
+  'site-deploy-production.yml',
+  'site-preview-production.yml',
+] as const;
+
+const SHIPPED = fileURLToPath(new URL('../workflows/', import.meta.url));
+
+/** The path of one of the toolkit's shared workflows as this package ships it. */
+export function toolkitWorkflowPath(file: (typeof SHARED_WORKFLOWS)[number]): string {
+  return join(SHIPPED, file);
 }
 
 export interface Concurrency {
@@ -142,6 +167,161 @@ export function loadWorkflow(path: string): Workflow {
   return read(path).workflow;
 }
 
+type Add = (rule: WorkflowRule, job: string, message: string) => void;
+
+/** A caller job's call of one shared workflow: its jobs as they run, keyed `<caller job>/<called job>`. */
+export interface Call {
+  /** The called workflow with the caller's inputs written in, its secrets renamed, and its jobs keyed and ordered. */
+  raw: Record<string, any>;
+  /** The caller's secret names it passes: all that `toJSON(secrets)` holds in the called jobs. */
+  passed: ReadonlySet<string>;
+  /** The secrets the caller passes, by the called workflow's name, as the caller's name. */
+  renamed: Readonly<Record<string, string>>;
+}
+
+const TOOLKIT_CALL = /^pebble-tech\/toolkit\/\.github\/workflows\/([^@]+)@(.*)$/i;
+const SECRET_REF = /^\$\{\{\s*secrets\.([A-Za-z_]\w*)\s*\}\}$/;
+const WHOLE = /^\$\{\{\s*([\s\S]*?)\s*\}\}$/;
+
+/** A value as GitHub's expression syntax writes it: a bare boolean or number, a quoted string, a nested expression. */
+function literal(value: unknown): string {
+  if (typeof value === 'boolean' || typeof value === 'number') return String(value);
+  const string = String(value ?? '');
+  const inner = WHOLE.exec(string);
+  return inner ? `(${inner[1]})` : `'${string.replaceAll("'", "''")}'`;
+}
+
+/** Every string in `value` with each `${{ }}` rewritten by `body`; a whole-string expression may become plain text. */
+function rewrite(value: unknown, body: (expression: string) => string | { text: string }): unknown {
+  if (typeof value === 'string') {
+    const whole = WHOLE.exec(value);
+    if (whole) {
+      const out = body(whole[1]!);
+      if (typeof out !== 'string') return out.text;
+    }
+    return value.replace(/\$\{\{([\s\S]*?)\}\}/g, (_, inner: string) => {
+      const out = body(inner);
+      return typeof out === 'string' ? `\${{ ${out.trim()} }}` : out.text;
+    });
+  }
+  if (Array.isArray(value)) return value.map((item) => rewrite(item, body));
+  if (value && typeof value === 'object')
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => {
+        // An `if:` may leave out its `${{ }}`: the whole text is the expression.
+        if (k === 'if' && typeof v === 'string' && !v.includes('${{')) {
+          const out = body(v);
+          return [k, typeof out === 'string' ? out.trim() : out.text];
+        }
+        return [k, rewrite(v, body)];
+      })
+    );
+  return value;
+}
+
+/**
+ * The jobs a caller job runs when its `uses:` names one of the toolkit's shared workflows, or undefined for any other
+ * job. Breaks of the call itself go to `add` under the `call` rule: a ref other than a full commit sha, `secrets:
+ * inherit`, a secret passed as anything but `${{ secrets.NAME }}`, an input or secret the workflow does not declare,
+ * a required input left out, or a `toolkit-ref` other than the `uses:` sha.
+ */
+export function expandCall(
+  file: string,
+  key: string,
+  job: Record<string, any>,
+  callerConcurrency: unknown,
+  directory: string,
+  add: Add
+): Call | undefined {
+  const match = typeof job.uses === 'string' ? TOOLKIT_CALL.exec(job.uses.trim()) : null;
+  if (!match) return undefined;
+  const id = `${file}#${key}`;
+  const [, called, ref] = match as unknown as [string, string, string];
+  if (!/^[0-9a-f]{40}$/.test(ref)) {
+    add('call', id, `${id} calls ${called} at ${ref}, not a full commit sha`);
+  }
+  if (!(SHARED_WORKFLOWS as readonly string[]).includes(called)) return undefined;
+  const path = join(directory, called);
+  if (!existsSync(path)) {
+    add(
+      'call',
+      id,
+      `${id} calls ${called}, which ${directory} does not hold: install the version its pin is tagged at`
+    );
+    return { raw: { jobs: {} }, passed: new Set(), renamed: {} };
+  }
+  const source = parse(readFileSync(path, 'utf8')) as Record<string, any>;
+  const declared = source.on?.workflow_call ?? {};
+  const inputs = (declared.inputs ?? {}) as Record<string, { required?: boolean; default?: unknown }>;
+  const secrets = (declared.secrets ?? {}) as Record<string, unknown>;
+
+  const renamed: Record<string, string> = {};
+  if (job.secrets === 'inherit') {
+    add('call', id, `${id} passes secrets: inherit; pass each secret ${called} declares by name`);
+  } else {
+    for (const [name, value] of Object.entries((job.secrets ?? {}) as Record<string, unknown>)) {
+      const from = typeof value === 'string' ? SECRET_REF.exec(value.trim())?.[1] : undefined;
+      if (!(name in secrets)) add('call', id, `${id} passes the secret ${name}, which ${called} does not declare`);
+      else if (!from) add('call', id, `${id} passes ${name} as ${JSON.stringify(value)}, not \${{ secrets.NAME }}`);
+      else renamed[name] = from;
+    }
+  }
+  const given = (job.with ?? {}) as Record<string, unknown>;
+  for (const name of Object.keys(given)) {
+    if (!(name in inputs)) add('call', id, `${id} passes the input ${name}, which ${called} does not declare`);
+  }
+  const values: Record<string, unknown> = {};
+  for (const [name, input] of Object.entries(inputs)) {
+    if (name in given) values[name] = given[name];
+    else if (input?.required) add('call', id, `${id} leaves out ${called}'s required input ${name}`);
+    else values[name] = input?.default ?? '';
+  }
+  if ('toolkit-ref' in inputs && 'toolkit-ref' in given && String(given['toolkit-ref']) !== ref) {
+    add('call', id, `${id} passes toolkit-ref ${String(given['toolkit-ref'])}, not its uses: sha ${ref}`);
+  }
+
+  // Inputs written in; a secret the caller does not pass is empty in the called jobs.
+  const body = (expression: string) => {
+    const whole = /^\s*inputs\.([A-Za-z_][\w-]*)\s*$/.exec(expression);
+    if (whole && whole[1]! in values) return { text: String(values[whole[1]!]) };
+    return expression
+      .replace(/\binputs\.([A-Za-z_][\w-]*)/g, (all, name: string) => (name in values ? literal(values[name]) : all))
+      .replace(/\bsecrets\.([A-Za-z_]\w*)/g, (all, name: string) =>
+        name === 'GITHUB_TOKEN' ? all : renamed[name] ? `secrets.${renamed[name]}` : "''"
+      );
+  };
+  const { on: _on, jobs, ...top } = source;
+  const callerNeeds = job.needs === undefined ? [] : [job.needs].flat().map(String);
+  const keyed: Record<string, any> = {};
+  for (const [name, calledJob] of Object.entries((jobs ?? {}) as Record<string, any>)) {
+    const needs = calledJob.needs === undefined ? [] : [calledJob.needs].flat().map((n) => `${key}/${String(n)}`);
+    keyed[`${key}/${name}`] = { ...(rewrite(calledJob, body) as object), needs: [...callerNeeds, ...needs] };
+  }
+  const raw = {
+    ...(rewrite(top, body) as Record<string, any>),
+    ...(callerConcurrency === undefined ? {} : { concurrency: callerConcurrency }),
+    jobs: keyed,
+  };
+  // A workflow-level group in the called file would be a second group on the run; the caller holds the run's.
+  if (top.concurrency !== undefined) delete raw.concurrency;
+  return { raw, passed: new Set(Object.values(renamed)), renamed };
+}
+
+/** The caller file's own jobs, and one workflow per call of a shared workflow, each as GitHub runs it. */
+function readAll(path: string, directory: string, add: Add) {
+  const own = read(path);
+  const file = own.workflow.file;
+  const found: { workflow: Workflow; raw: Record<string, any>; passed?: ReadonlySet<string> }[] = [];
+  const kept: Record<string, any> = {};
+  for (const [key, job] of Object.entries((own.raw.jobs ?? {}) as Record<string, any>)) {
+    const call = expandCall(file, key, job ?? {}, own.raw.concurrency, directory, add);
+    if (!call) kept[key] = job;
+    else found.push({ workflow: normalize(file, call.raw), raw: call.raw, passed: call.passed });
+  }
+  const raw = { ...own.raw, jobs: kept };
+  return [{ workflow: normalize(file, raw), raw }, ...found];
+}
+
 // One run of a job with its matrix values written in: what GitHub would run. `raw` is the job as written (with the
 // workflow's own keys), for the secrets scan, so no field is lost to the normalized shape.
 interface Variant {
@@ -153,6 +333,8 @@ interface Variant {
   raw: unknown;
   /** The job's `strategy.matrix` is not a literal mapping, so how many copies run is unknown. */
   opaque: boolean;
+  /** In a called shared workflow: the caller's secret names passed to it, all `toJSON(secrets)` holds there. */
+  passed?: ReadonlySet<string>;
 }
 
 const EXPRESSION = /\$\{\{\s*([A-Za-z_][\w.-]*)\s*\}\}/g;
@@ -196,7 +378,15 @@ function matrixLegs(matrix: unknown): Record<string, string>[] | undefined {
   return legs.length > 0 ? legs : [{}];
 }
 
-function variants({ workflow, raw }: { workflow: Workflow; raw: Record<string, any> }): Variant[] {
+function variants({
+  workflow,
+  raw,
+  passed,
+}: {
+  workflow: Workflow;
+  raw: Record<string, any>;
+  passed?: ReadonlySet<string>;
+}): Variant[] {
   const { jobs: _jobs, ...top } = raw;
   return Object.entries(workflow.jobs).flatMap(([key, job]) => {
     const legs = matrixLegs(job.strategy?.matrix);
@@ -214,6 +404,7 @@ function variants({ workflow, raw }: { workflow: Workflow; raw: Record<string, a
         job: substitute(job, binding),
         raw: [top, raw.jobs[key]],
         opaque: legs === undefined,
+        ...(passed ? { passed } : {}),
       };
     });
   });
@@ -488,6 +679,9 @@ function stateRule({ options, touches, add }: Context): void {
 }
 
 const ALWAYS_SET = new Set(['GITHUB_TOKEN']);
+/** What `toJSON(secrets)` holds of an environment's table: all of it, or in a called workflow only what was passed. */
+const valuesOf = (variant: Variant, table: readonly string[]) =>
+  variant.passed ? table.filter((name) => variant.passed!.has(name)) : table;
 const viaValues = (env: Record<string, string>) => env.PEBBLE_INFRA_VALUES === '${{ toJSON(secrets) }}';
 
 /** The variables a `pebble-infra` command reads from its values: entries for configure, up and preview, and the admin URL of a preview database. */
@@ -545,7 +739,7 @@ function secretsRule({ options, variants, touches, add }: Context): void {
     // toJSON(secrets) on a step that runs no pebble-infra command hands it every secret.
     for (const step of variant.job.steps) {
       if (viaValues(stepEnv(variant, step)) && !touches.some((t) => t.variant === variant && t.step === step))
-        for (const name of table) seen.add(name);
+        for (const name of valuesOf(variant, table)) seen.add(name);
     }
   }
 
@@ -561,7 +755,7 @@ function secretsRule({ options, variants, touches, add }: Context): void {
       ...Object.entries(scope)
         .filter(([name, value]) => name !== 'PEBBLE_INFRA_VALUES' && value.trim() !== '')
         .map(([name]) => name),
-      ...(values && table ? table : []),
+      ...(values && table ? valuesOf(variant, table) : []),
       ...(credentials >= 0 && credentials < index && variant.job.steps[credentials]!.with['aws-region']?.trim()
         ? ['AWS_REGION']
         : []),
@@ -836,7 +1030,9 @@ export function checkWorkflows(options: WorkflowChecks): WorkflowViolation[] {
   };
   const context: Context = {
     options,
-    variants: options.workflows.map(read).flatMap(variants),
+    variants: options.workflows
+      .flatMap((path) => readAll(path, options.toolkitWorkflows ?? SHIPPED, add))
+      .flatMap(variants),
     touches: [],
     add,
   };
