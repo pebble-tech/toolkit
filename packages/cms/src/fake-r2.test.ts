@@ -1,0 +1,68 @@
+import type { Server } from 'node:http';
+import { afterEach, describe, expect, test } from 'vitest';
+
+import { fakeR2Client, fakeR2Port, startFakeR2 } from './testing.js';
+
+// The fake R2 is spoken to the way the CMS speaks to R2: path-style S3 requests over HTTP.
+describe('the fake R2', () => {
+  const started: Server[] = [];
+  afterEach(async () => {
+    await Promise.all(started.splice(0).map((server) => new Promise((resolve) => server.close(resolve))));
+  });
+  const start = async (bucket?: string) => {
+    const server = await startFakeR2({ port: 0, bucket });
+    started.push(server);
+    const port = fakeR2Port(server);
+    return { port, url: `http://127.0.0.1:${port}`, r2: fakeR2Client({ port, bucket }) };
+  };
+
+  test('keeps what is PUT, serves it back, and forgets it on DELETE', async () => {
+    const { url, r2 } = await start();
+    const put = await fetch(`${url}/test-bucket/stamps/a%20b.png`, { method: 'PUT', body: Buffer.from([1, 2, 3]) });
+    expect(put.status).toBe(200);
+    expect(await r2.has('stamps/a b.png')).toBe(true);
+    expect([...((await r2.get('stamps/a b.png')) ?? [])]).toEqual([1, 2, 3]);
+    expect((await fetch(`${url}/test-bucket/stamps/a%20b.png`, { method: 'DELETE' })).status).toBe(204);
+    expect(await r2.has('stamps/a b.png')).toBe(false);
+    expect(await r2.get('stamps/a b.png')).toBeNull();
+  });
+
+  test('answers an object it does not hold with S3 NoSuchKey', async () => {
+    const { url } = await start();
+    const res = await fetch(`${url}/test-bucket/missing.png`);
+    expect(res.status).toBe(404);
+    expect(await res.text()).toContain('NoSuchKey');
+  });
+
+  test('lists the keys under a prefix, sorted, without the bucket', async () => {
+    const { url, r2 } = await start();
+    for (const key of ['photos/b.jpg', 'photos/a.jpg', 'media/c.png']) {
+      await fetch(`${url}/test-bucket/${key}`, { method: 'PUT', body: 'x' });
+    }
+    expect(await r2.keys('photos/')).toEqual(['photos/a.jpg', 'photos/b.jpg']);
+    expect(await r2.keys()).toEqual(['media/c.png', 'photos/a.jpg', 'photos/b.jpg']);
+  });
+
+  test('fails every delete, or only those of a matching key, while switched on, and keeps the object', async () => {
+    const { url, r2 } = await start();
+    for (const key of ['photos/a.jpg', 'photos/a-600x.jpg']) {
+      await fetch(`${url}/test-bucket/${key}`, { method: 'PUT', body: 'x' });
+    }
+    await r2.failDeletes(true, '-600x');
+    expect((await fetch(`${url}/test-bucket/photos/a-600x.jpg`, { method: 'DELETE' })).status).toBe(500);
+    expect((await fetch(`${url}/test-bucket/photos/a.jpg`, { method: 'DELETE' })).status).toBe(204);
+    expect(await r2.keys('photos/')).toEqual(['photos/a-600x.jpg']);
+    await r2.failDeletes(true);
+    expect((await fetch(`${url}/test-bucket/photos/a-600x.jpg`, { method: 'DELETE' })).status).toBe(500);
+    await r2.failDeletes(false);
+    expect((await fetch(`${url}/test-bucket/photos/a-600x.jpg`, { method: 'DELETE' })).status).toBe(204);
+    expect(await r2.keys('photos/')).toEqual([]);
+  });
+
+  test('serves the bucket it is given and nothing in another', async () => {
+    const { url, r2 } = await start('other-bucket');
+    await fetch(`${url}/other-bucket/a.png`, { method: 'PUT', body: 'x' });
+    expect(await r2.has('a.png')).toBe(true);
+    expect(await fakeR2Client({ port: Number(new URL(url).port) }).has('a.png')).toBe(false);
+  });
+});

@@ -241,3 +241,31 @@ describe('shape', () => {
     );
   });
 });
+
+describe('site policy', () => {
+  const usersAccess = async (options: Parameters<typeof createCmsConfig>[0] = {}) =>
+    (await createCmsConfig(options)).collections.find((collection) => collection.slug === 'users')!.access!;
+  const asUser = (role: string) => ({ req: { user: { id: 7, role } } }) as never;
+
+  test('users are people only: an admin reads everyone, an editor only themselves, a machine account nobody', async () => {
+    const access = await usersAccess({ serviceRoles: ['stamp-submitter'] });
+    for (const operation of [access.read!, access.update!]) {
+      expect(await operation(asUser('admin'))).toBe(true);
+      expect(await operation(asUser('editor'))).toEqual({ id: { equals: 7 } });
+      expect(await operation(asUser('preview-reader'))).toBe(false);
+      expect(await operation(asUser('stamp-submitter'))).toBe(false);
+      expect(await operation({ req: { user: null } } as never)).toBe(false);
+    }
+  });
+
+  test('usersArePeopleOnly: false gives every signed-in user their own user again', async () => {
+    const access = await usersAccess({ usersArePeopleOnly: false });
+    expect(await access.read!(asUser('preview-reader'))).toEqual({ id: { equals: 7 } });
+    expect(await access.update!(asUser('preview-reader'))).toEqual({ id: { equals: 7 } });
+  });
+
+  test('telemetry is off unless asked for', async () => {
+    expect((await createCmsConfig()).telemetry).toBe(false);
+    expect((await createCmsConfig({ telemetry: true })).telemetry).toBe(true);
+  });
+});

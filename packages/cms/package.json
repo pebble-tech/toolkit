@@ -28,6 +28,11 @@
       "import": "./dist/site.js",
       "default": "./dist/site.js"
     },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js",
+      "default": "./dist/testing.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [

@@ -15,6 +15,7 @@ package for `@pebbletech/cms/site` without pulling Payload in. The main entry im
 |---|---|---|
 | `@pebbletech/cms` | `apps/cms` | Payload and its adapters |
 | `@pebbletech/cms/site` | `apps/marketing` and `@site/content`: verify a purge or preview link, cache tags | `node:crypto` only |
+| `@pebbletech/cms/testing` | `apps/cms` tests: local-server guards, a fake R2, a REST client | `node:` built-ins only |
 
 ## Config
 
@@ -60,6 +61,7 @@ export default createCmsConfig({
   `payload generate:types` yourself, under a timeout (`timeout 120 pnpm payload generate:types`).
 - The Lexical editor (`editor` overrides it), localization over `locales` (default `['en']`, the first is the default,
   with fallback), `typescript.declare: false`.
+- The site policy, on unless you opt out (see Site policy below): people-only users, no schema push, no telemetry.
 - `users` and `media` before the client's collections; `serverURL` and `csrf` from `CMS_URL` when set.
 
 It refuses to start:
@@ -74,6 +76,21 @@ There is no fallback secret. `next build` runs with `NODE_ENV=production` and lo
 no real secrets sets throwaway values, such as `PAYLOAD_SECRET=$(openssl rand -hex 32)`.
 
 On Vercel (`VERCEL` is set), Payload logs JSON lines, with errors (level 50 and up) on stderr and the rest on stdout, so Vercel shows them as errors. Payload still logs some errors, such as `ValidationError` and `NotFound`, at info by its own `loggingLevels`, which a site can change in its config. Everywhere else, including `pnpm dev` and CLI commands such as `payload migrate`, Payload keeps its own logger. Pass `logger` to `createCmsConfig` (the same value as Payload's `logger`) to replace ours.
+
+## Site policy
+
+`createCmsConfig` makes three security choices every site wants, so a site does not patch them on in a plugin:
+
+| Option | Default | What it does | Opt out |
+|---|---|---|---|
+| `usersArePeopleOnly` | `true` | An admin reads and changes every user, an editor only themselves, a machine account (preview reader, service role) nobody, not even itself. Without it every signed-in user reads and updates their own user, so a leaked key could rotate itself. API-key login still works: Payload finds the user with `overrideAccess`. | `false` |
+| `schemaPush` | `false` | Payload's Postgres adapter pushes the collections straight into the database outside production. Off, migrations are the only way the schema changes, in every stage. A test database with no migrations sets `true`. | `true` |
+| `telemetry` | `false` | Payload's anonymous usage telemetry. | `true` |
+
+`createUsersCollection({ peopleOnly: true })` is the same rule for a hand-built users collection; it is off by default there.
+
+The legacy `media.prefix` column is not part of this: it depends on each site's migration history, so a site that has it
+keeps its own plugin.
 
 ## Users and roles
 
@@ -111,6 +128,21 @@ const payload = await getPayload({ config });
 const { created } = await seedFirstAdmin(payload); // FIRST_ADMIN_EMAIL, FIRST_ADMIN_PASSWORD (12+), only when users is empty
 payload.logger.info(created ? 'first admin created' : 'users exist; seed skipped');
 process.exit(0);
+```
+
+Close the door at the edge too, in `apps/cms/src/proxy.ts`. `closeFirstAdminDoor` answers 404 for
+`/admin/create-first-user` and `/api/users/first-register` in any spelling (percent-encoded, upper case, `;params`, `..`,
+doubled or trailing slashes) and returns `undefined` for everything else. It imports nothing from Next. Next reads
+`config` statically, so the site writes it out:
+
+```ts
+import { closeFirstAdminDoor } from '@pebbletech/cms';
+import { NextResponse, type NextRequest } from 'next/server';
+
+export const proxy = (request: NextRequest) => closeFirstAdminDoor(request) ?? NextResponse.next();
+
+// Every path: a narrower matcher is matched before any decoding, so `/ADMIN/...` would skip the proxy.
+export const config = { matcher: '/(.*)' };
 ```
 
 ## Purge on publish
@@ -257,3 +289,42 @@ Opt out every collection where a less-trusted caller can create (a create-only A
 `{ slug, clientUploads: false }`. The root overwrite works both ways: a creator in a listed collection can set a
 `prefix` such as `stamps` and overwrite an opted-out collection's object too. Keep a collection listed only when its
 creators can already edit media.
+
+## Testing
+
+`@pebbletech/cms/testing` is for a site's `apps/cms` tests. It imports no Payload, no Next and no site config.
+
+```ts
+import {
+  createRestClient,
+  fakeR2Client,
+  requireLocalDatabaseServer,
+  requireLocalUrl,
+  startFakeR2,
+} from '@pebbletech/cms/testing';
+```
+
+- `requireLocalDatabaseServer(url, env?)` throws unless a `postgresql://` URL reaches a Postgres on this machine: one
+  host, localhost or a local socket folder, only harmless parameters, and no `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE`
+  in `env` that would send libpq elsewhere. Call it with `PG_ADMIN_URL` in a global setup that creates and drops
+  databases. `requireLocalUrl(label, url)` does the same for a CMS URL a test signs in to or uploads to. Neither puts the
+  value in the message, because it may hold a password.
+- `startFakeR2({ port?, bucket? })` is an in-memory R2 at the S3 boundary: it keeps each PUT by its path-style key,
+  serves GET and HEAD of a kept object, answers S3's 404 otherwise and forgets on DELETE. Point `R2_ENDPOINT` at
+  `http://127.0.0.1:<port>` (the default port is `FAKE_R2_PORT` or 45391). Start it in a global setup and ask it from a
+  test with `fakeR2Client({ port? })`: `has(key)`, `get(key)`, `keys(prefix)` and `failDeletes(on, only?)`, which makes
+  deletes answer 500, such as a thumbnail's.
+- `createRestClient({ handlers, origin? })` calls the CMS REST API the way a browser does, through Payload's own Next
+  route handlers. The site passes its handlers, so the package never imports `@payload-config`:
+
+```ts
+import config from '@payload-config';
+import { REST_DELETE, REST_GET, REST_PATCH, REST_POST } from '@payloadcms/next/routes';
+import { createRestClient } from '@pebbletech/cms/testing';
+
+export const rest = createRestClient({
+  handlers: { GET: REST_GET(config), POST: REST_POST(config), PATCH: REST_PATCH(config), DELETE: REST_DELETE(config) },
+});
+const headers = await rest.signIn('admin@example.com', password);
+const res = await rest.get('/api/pages?depth=1', headers); // also post, patch, delete, postForm
+```

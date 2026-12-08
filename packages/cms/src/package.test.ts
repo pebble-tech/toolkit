@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
@@ -72,3 +72,26 @@ test(
     expect(importRefusing('site.js', '^(?!node:|\\.|/|file:)', 'typeof m.verifyPurgeRequest')).toBe('function');
   }
 );
+
+test(
+  '@pebbletech/cms/testing imports without Payload, Next.js or a site config, and exports the helpers',
+  { timeout: 60_000 },
+  () => {
+    expect(
+      importRefusing(
+        'testing.js',
+        '^(payload|@payload-config|next|@payloadcms)(/|$)',
+        "Object.keys(m).sort().join(',')"
+      )
+    ).toBe(
+      'FAKE_R2_DEFAULT_BUCKET,FAKE_R2_DEFAULT_PORT,createRestClient,fakeR2Client,fakeR2Port,isLocalHost,requireLocalDatabaseServer,requireLocalUrl,startFakeR2'
+    );
+  }
+);
+
+test('the testing entry is in the package exports', () => {
+  const pkg = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as {
+    exports: Record<string, { import: string }>;
+  };
+  expect(pkg.exports['./testing']?.import).toBe('./dist/testing.js');
+});
