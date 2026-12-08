@@ -1,6 +1,6 @@
 {
   "name": "@pebbletech/cms-site",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "The site side of the Pebble CMS wire, with no peers: signed purge and preview, the containment Vite plugin and the pebble-site-guard repository guards",
   "keywords": [
     "containment",
