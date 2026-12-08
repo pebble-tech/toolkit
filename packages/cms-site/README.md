@@ -82,7 +82,8 @@ PG_ADMIN_URL=postgresql://… pnpm exec pebble-site-guard cms-migrations [--cms-
 
 The CMS app's collections and its committed migrations agree, and the PR's migrations apply on top of main's, on a
 throwaway database it creates and drops. Needs `psql`, `openssl` and `pnpm` on the PATH. Migrations main already has
-must not change.
+must not change. The site's `payload.config.ts` must pass `process.env.CMS_MIGRATION_DIR` (when set) as `migrationDir`, which
+is how the check points Payload at main's copy of the migrations.
 
 ```sh
 pnpm exec pebble-site-guard tests-guard <base-sha> [label...]

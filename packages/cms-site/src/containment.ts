@@ -71,7 +71,11 @@ type Json = Record<string, any>;
 /** Checks a pnpm workspace rooted at `root`. Nothing is written. */
 export function checkContainment(rootArg: string, options: { cmsDir?: string } = {}): ContainmentResult {
   const root = resolve(rootArg);
-  const cmsDir = (options.cmsDir ?? DEFAULT_CMS_DIR).replace(/\/+$/, '');
+  // `./apps/cms/`, `apps//cms` and `apps/cms` are the one folder, as the importer paths in the lockfile spell it.
+  const cmsDir = posix
+    .normalize((options.cmsDir ?? DEFAULT_CMS_DIR).replace(/\\/g, '/'))
+    .replace(/^\.\//, '')
+    .replace(/\/+$/, '');
   const insideCms = (path: string) => path === cmsDir || path.startsWith(`${cmsDir}/`);
   const failures = new Set<string>();
   const fail = (file: string, where: string, problem: string) => failures.add(`${file}: ${where} (${problem})`);

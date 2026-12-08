@@ -62,12 +62,13 @@ export function siteContainment(options: SiteContainmentOptions): ContainmentPlu
   if (!existsSync(cms))
     throw new Error(`siteContainment: the CMS app ${cms} does not exist; \`root\` is the workspace root`);
   // A real path too, or a repo under a symlinked directory (macOS /var -> /private/var) would never match it.
-  const cmsDir = `${realPath(cms)}/`;
+  const cmsDir = `${realPath(cms).replace(/\\/g, '/')}/`;
 
   function forbidden(id: string): string | undefined {
     const path = id.replace(/^\0/, '').split('?')[0]!;
     if (!isAbsolute(path)) return RESTRICTED_BARE.test(path) ? path : undefined;
-    const real = realPath(path);
+    // Windows spells a real path with backslashes and a drive letter; the patterns and the CMS folder use slashes.
+    const real = realPath(path).replace(/\\/g, '/');
     if (RESTRICTED.test(real) || real.startsWith(cmsDir) || CMS_PACKAGE.test(real)) return real;
   }
 

@@ -78,6 +78,12 @@ describe('the clean workspace', () => {
     expect(failures(root)).toEqual([]);
   });
 
+  it.each(['./apps/cms', 'apps/cms/', 'apps//cms', './apps/cms/'])('names the CMS app as %s', (cmsDir) => {
+    const root = copy();
+    plant(root, 'apps/cms/package.json', '{"name":"@site/cms","dependencies":{"next":"16.4.6"}}');
+    expect(checkContainment(root, { cmsDir }).failures).toEqual([]);
+  });
+
   it('reads the CMS app from --cms-dir, not from a fixed folder', () => {
     const root = copy();
     plant(root, 'apps/cms/package.json', '{"name":"@site/cms","dependencies":{"next":"16.4.6"}}');
