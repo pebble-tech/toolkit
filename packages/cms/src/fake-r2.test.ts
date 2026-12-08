@@ -59,6 +59,14 @@ describe('the fake R2', () => {
     expect(await r2.keys('photos/')).toEqual([]);
   });
 
+  test('a selective delete failure matches the key, not the bucket name in the path', async () => {
+    const { url, r2 } = await start('photo-bucket');
+    await fetch(`${url}/photo-bucket/a.jpg`, { method: 'PUT', body: 'x' });
+    await r2.failDeletes(true, 'photo');
+    expect((await fetch(`${url}/photo-bucket/a.jpg`, { method: 'DELETE' })).status).toBe(204);
+    expect(await r2.keys()).toEqual([]);
+  });
+
   test('serves the bucket it is given and nothing in another', async () => {
     const { url, r2 } = await start('other-bucket');
     await fetch(`${url}/other-bucket/a.png`, { method: 'PUT', body: 'x' });

@@ -54,7 +54,7 @@ export function startFakeR2(options: FakeR2Options = {}): Promise<Server> {
         return;
       }
       if (req.method === 'DELETE') {
-        if (failDeletes !== undefined && path.includes(failDeletes)) {
+        if (failDeletes !== undefined && path.slice(bucket.length + 2).includes(failDeletes)) {
           res.writeHead(500, { 'content-type': 'application/xml' });
           res.end('<Error><Code>InternalError</Code></Error>');
           return;
