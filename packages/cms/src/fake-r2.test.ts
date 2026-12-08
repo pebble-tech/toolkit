@@ -1,3 +1,4 @@
+import { request } from 'node:http';
 import type { Server } from 'node:http';
 import { afterEach, describe, expect, test } from 'vitest';
 
@@ -92,6 +93,22 @@ describe('the fake R2', () => {
     await fetch(`${url}/b/photos/a-600x.jpg`, { method: 'PUT', body: 'x' });
     await r2.failDeletes(true, 'photos/a-600x');
     expect((await fetch(`${url}/b/photos/a-600x.jpg`, { method: 'DELETE' })).status).toBe(500);
+  });
+
+  test('keeps dot segments in a key as literal text and never reaches the control path through them', async () => {
+    const { port, r2 } = await start();
+    // fetch resolves dot segments before sending; the AWS SDK does not, so send the raw path.
+    const put = (path: string) =>
+      new Promise<number>((resolve) => {
+        const req = request({ port, host: '127.0.0.1', method: 'PUT', path }, (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.end('x');
+      });
+    expect(await put('/test-bucket/a/../b.png')).toBe(200);
+    expect(await put('/test-bucket/../__control/fail-deletes?on=1')).toBe(200);
+    expect(await r2.keys()).toEqual(['../__control/fail-deletes', 'a/../b.png']);
   });
 
   test('serves the bucket it is given and nothing in another', async () => {

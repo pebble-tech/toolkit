@@ -33,7 +33,8 @@ export function startFakeR2(options: FakeR2Options = {}): Promise<Server> {
     req.on('data', (chunk: Buffer) => chunks.push(chunk));
     req.on('end', () => {
       const url = new URL(req.url ?? '/', 'http://fake-r2');
-      const path = decodeURIComponent(url.pathname);
+      // The raw request path: `new URL` would resolve `.` and `..`, which S3 and R2 keep as literal key text.
+      const path = decodeURIComponent((req.url ?? '/').split(/[?#]/)[0]!);
       if (path.startsWith('/__control/')) {
         if (path === '/__control/keys') {
           const asked = url.searchParams.get('bucket') ?? bucket;
