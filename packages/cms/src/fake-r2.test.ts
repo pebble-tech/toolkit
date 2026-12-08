@@ -111,6 +111,21 @@ describe('the fake R2', () => {
     expect(await r2.keys()).toEqual(['../__control/fail-deletes', 'a/../b.png']);
   });
 
+  test('the client reads a key with dot segments as the literal key, not the one they resolve to', async () => {
+    const { port, r2 } = await start();
+    await new Promise<void>((resolve) => {
+      const req = request({ port, host: '127.0.0.1', method: 'PUT', path: '/test-bucket/a/../b.png' }, (res) => {
+        res.resume();
+        resolve();
+      });
+      req.end('literal');
+    });
+    await fetch(`http://127.0.0.1:${port}/test-bucket/b.png`, { method: 'PUT', body: 'resolved' });
+    expect((await r2.get('a/../b.png'))?.toString()).toBe('literal');
+    expect(await r2.has('a/../b.png')).toBe(true);
+    expect((await r2.get('b.png'))?.toString()).toBe('resolved');
+  });
+
   test('serves the bucket it is given and nothing in another', async () => {
     const { url, r2 } = await start('other-bucket');
     await fetch(`${url}/other-bucket/a.png`, { method: 'PUT', body: 'x' });

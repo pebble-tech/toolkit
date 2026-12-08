@@ -308,15 +308,20 @@ import {
 ```
 
 - `requireLocalDatabaseServer(url, env?)` throws unless a `postgresql://` URL reaches a Postgres on this machine: one
-  host, localhost or a local socket folder, only harmless parameters, and no `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE`
+  host, localhost or a local socket folder, only harmless parameters, no literal `#`, and no `PGHOSTADDR`, `PGSERVICE` or `PGSERVICEFILE`
   in `env` that would send libpq elsewhere. Call it with `PG_ADMIN_URL` in a global setup that creates and drops
   databases. `requireLocalUrl(label, url)` does the same for a CMS URL a test signs in to or uploads to. Neither puts the
   value in the message, because it may hold a password.
 - `startFakeR2({ port?, bucket? })` is an in-memory R2 at the S3 boundary: it keeps each PUT by its path-style key,
   serves GET and HEAD of a kept object, answers S3's 404 otherwise and forgets on DELETE. Point `R2_ENDPOINT` at
   `http://127.0.0.1:<port>` (the default port is `FAKE_R2_PORT` or 45391). Start it in a global setup and ask it from a
-  test with `fakeR2Client({ port? })`: `has(key)`, `get(key)`, `keys(prefix)` and `failDeletes(on, only?)`, which makes
+  test with `fakeR2Client({ port?, bucket? })`, where `bucket` must be the bucket the CMS uploads to (default
+  `test-bucket`; the fake serves any bucket named in the path): `has(key)`, `get(key)`, `keys(prefix)` and `failDeletes(on, only?)`, which makes
   deletes answer 500, such as a thumbnail's.
+  The fake is faithful for the requests the CMS and its S3 client make: path-style PUT, GET, HEAD and DELETE of a key,
+  S3's 404 NoSuchKey, `If-None-Match: *` on PUT, and keys with dots or percent-encoding taken literally. It is not an
+  S3: no listing API, multipart, ranges, ACLs or signature checks, and it never refuses a request for its credentials.
+  Do not widen it for a case the CMS does not send; a test that needs more uses a real S3-compatible server.
 - `createRestClient({ handlers, origin? })` calls the CMS REST API the way a browser does, through Payload's own Next
   route handlers. The site passes its handlers, so the package never imports `@payload-config`:
 

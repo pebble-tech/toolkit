@@ -1,4 +1,4 @@
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -104,31 +104,38 @@ export interface FakeR2Client {
   failDeletes(on: boolean, only?: string): Promise<void>;
 }
 
+// Node's http client sends the path as given. `fetch` resolves `.` and `..` first, which S3 and R2 keep as key text.
+function send(port: number, method: string, path: string): Promise<{ status: number; body: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: '127.0.0.1', port, method, path }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks) }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 /** Asks a fake R2 over HTTP, so a test can query one a global setup started in another process. */
-export function fakeR2Client(options: { port?: number; bucket?: string; fetch?: typeof fetch } = {}): FakeR2Client {
-  const origin = `http://127.0.0.1:${options.port ?? defaultPort()}`;
+export function fakeR2Client(options: { port?: number; bucket?: string } = {}): FakeR2Client {
+  const port = options.port ?? defaultPort();
   const bucket = options.bucket ?? FAKE_R2_DEFAULT_BUCKET;
-  const fetchImpl = options.fetch ?? fetch;
-  const objectUrl = (key: string) => `${origin}/${bucket}/${key.split('/').map(encodeURIComponent).join('/')}`;
+  const objectPath = (key: string) => `/${bucket}/${key.split('/').map(encodeURIComponent).join('/')}`;
   return {
     async has(key) {
-      return (await fetchImpl(objectUrl(key), { method: 'HEAD' })).status === 200;
+      return (await send(port, 'HEAD', objectPath(key))).status === 200;
     },
     async get(key) {
-      const res = await fetchImpl(objectUrl(key));
-      return res.status === 200 ? Buffer.from(await res.arrayBuffer()) : null;
+      const res = await send(port, 'GET', objectPath(key));
+      return res.status === 200 ? res.body : null;
     },
     async keys(prefix = '') {
-      return (await (
-        await fetchImpl(
-          `${origin}/__control/keys?bucket=${encodeURIComponent(bucket)}&prefix=${encodeURIComponent(prefix)}`
-        )
-      ).json()) as string[];
+      const path = `/__control/keys?bucket=${encodeURIComponent(bucket)}&prefix=${encodeURIComponent(prefix)}`;
+      return JSON.parse((await send(port, 'GET', path)).body.toString()) as string[];
     },
     async failDeletes(on, only = '') {
-      await fetchImpl(`${origin}/__control/fail-deletes?on=${on ? 1 : 0}&only=${encodeURIComponent(only)}`, {
-        method: 'POST',
-      });
+      await send(port, 'POST', `/__control/fail-deletes?on=${on ? 1 : 0}&only=${encodeURIComponent(only)}`);
     },
   };
 }

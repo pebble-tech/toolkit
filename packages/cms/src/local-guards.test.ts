@@ -62,6 +62,9 @@ describe('the local end-to-end guard', () => {
     'postgresql://%2Fvar%2Frun%2Fpostgresql%2Fx%2C203.0.113.7/postgres',
     'postgresql:///postgres?host=/tmp/a,db.example.com',
     'postgresql:///postgres?host=%2Ftmp%2Fa%2C203.0.113.7',
+    // libpq reads a literal # as URL text, so what follows it still applies.
+    'postgresql:///postgres#ignored?host=db.example.com&dbname=postgres',
+    'postgresql://localhost/postgres#x',
     // Look-alikes and other forms.
     'postgresql://localhost.example.com/postgres',
     'postgresql://127.0.0.1.example.com/postgres',

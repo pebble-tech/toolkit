@@ -55,6 +55,9 @@ export function requireLocalDatabaseServer(
   adminUrl: string,
   env: Record<string, string | undefined> = process.env
 ): void {
+  // libpq reads a literal `#` as part of the URL, not as a fragment, so `#x?host=remote` would still set a host. Refuse
+  // it outright: a database name or password with a `#` is written `%23`.
+  if (adminUrl.includes('#')) return refuse(adminUrl, 'a literal # in it');
   const match = /^postgres(?:ql)?:\/\/([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#.*)?$/.exec(adminUrl);
   if (!match) return refuse(adminUrl, 'not a postgresql:// URL');
   const authority = match[1] ?? '';
