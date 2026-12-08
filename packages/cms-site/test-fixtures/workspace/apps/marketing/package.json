@@ -1,0 +1,1 @@
+{ "name": "@site/marketing", "private": true, "dependencies": { "@site/content": "workspace:*", "ky": "catalog:" } }

@@ -1,0 +1,6 @@
+packages:
+  - apps/*
+  - packages/*
+catalog:
+  ky: 2.2.0
+overrides: {}
