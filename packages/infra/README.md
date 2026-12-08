@@ -982,8 +982,12 @@ PASS_VAULT_NAME="<vault>" PASS_FOLDER_ID="<folder id>" pnpm exec pebble-infra si
   stops and says so.
 - **Secrets** go from one CLI's stdout to `gh secret set`'s stdin, or to `pass-cli` as a JSON template on stdin. They
   are never an argument and never printed; the log shows the commands, with `< (value)` where stdin carries one.
-  `VERCEL_TOKEN` is read once, sent only to `api.vercel.com` in an `Authorization` header, and left out of the
-  environment of every `gh` and `cf` the run starts.
+  `VERCEL_TOKEN` is read once and sent only to `api.vercel.com` in an `Authorization` header. Each child CLI is started
+  with an allow list of variables, not the caller's environment minus some names: `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR`,
+  `XDG_*`, proxy and CA variables, plus the token variable that CLI itself documents (`GH_TOKEN` and friends for `gh`,
+  `NEON_API_KEY` for `neonctl`, `CLOUDFLARE_API_TOKEN` for `cf`) and, for `cf`, the pinned `CLOUDFLARE_ACCOUNT_ID`. Nothing
+  else (`PEBBLE_INFRA_VALUES`, an AWS key, any name) reaches a child. A real run also holds a lock file per repository,
+  and it refuses to rename a Neon default branch called `staging`.
 - **The first admin's login** needs `PASS_VAULT_NAME` and `PASS_FOLDER_ID` (the id of the site's folder in that vault,
   which `pass-cli folder list --output json --vault-name "<vault>"` lists), only when a stage still has no
   `FIRST_ADMIN_PASSWORD` in GitHub. Both are checked before anything is written. Bootstrap never makes a folder.

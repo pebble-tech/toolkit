@@ -77,6 +77,8 @@ function harness(
     environments?: Record<string, { id: number; name: string; type: string }[]>;
     // The zone's cache-settings entrypoint ruleset: its rules, or null for none (default: exists, empty).
     rules?: Record<string, unknown>[] | null;
+    // The Neon project's branches before the run (default: none, so the run makes the project).
+    neon?: { projects: { id: string; name: string }[]; branches: { id: string; name: string; default: boolean }[] };
   } = {}
 ) {
   const dir = mkdtempSync(path.join(tmpdir(), 'bootstrap-test-'));
@@ -90,7 +92,7 @@ function harness(
   writeFileSync(
     state,
     JSON.stringify({
-      neon: { projects: OTHER_PROJECTS, branches: [] },
+      neon: opts.neon ?? { projects: OTHER_PROJECTS, branches: [] },
       buckets: [],
       domains: {},
       dns: opts.dns ?? [],
@@ -104,32 +106,38 @@ function harness(
   );
   writeFileSync(log, '');
   writeFileSync(config, JSON.stringify({ ...CONFIG, ...opts.config }));
-  const runCommand = (command: 'bootstrap' | 'domains', env: Record<string, string>, ...extra: string[]) =>
-    spawnSync(process.execPath, [bin, 'site', command, '--config', config, ...extra], {
+  const runCommand = (command: 'bootstrap' | 'domains', env: Record<string, string>, ...extra: string[]) => {
+    // The fakes' knobs (FAKE_*) go in a file beside them: the command gives its children an allow-listed environment.
+    const all = { ...opts.env, ...env };
+    writeFileSync(
+      path.join(dir, 'knobs.json'),
+      JSON.stringify(Object.fromEntries(Object.entries(all).filter(([k]) => k.startsWith('FAKE_'))))
+    );
+    return spawnSync(process.execPath, [bin, 'site', command, '--config', config, ...extra], {
       encoding: 'utf8',
       cwd: dir,
       env: {
         ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'CLOUDFLARE_ACCOUNT_ID')),
         // Only the fakes, node and the system shell: a real neonctl, cf, gh or pass-cli on this machine is never reached.
         PATH: `${fakeBin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
-        FAKE_STATE: state,
-        FAKE_LOG: log,
         // The run's lock file and scratch files go here, so no two tests share a lock.
         TMPDIR: dir,
         // The run-time Proton Pass inputs; a test that needs them absent sets them to ''.
         PASS_VAULT_NAME: 'Test Vault',
         PASS_FOLDER_ID: 'fold-pw',
-        ...opts.env,
-        ...env,
+        ...Object.fromEntries(Object.entries(all).filter(([k]) => !k.startsWith('FAKE_'))),
       },
     });
+  };
   const run = (...extra: string[]) => runCommand('bootstrap', {}, ...extra);
   const runWith = (env: Record<string, string>, ...extra: string[]) => runCommand('bootstrap', env, ...extra);
   const calls = () =>
     readFileSync(log, 'utf8')
       .split('\n')
       .filter(Boolean)
-      .map((l) => JSON.parse(l) as { cli: string; args: string[]; stdin: string; cfAccount?: string });
+      .map(
+        (l) => JSON.parse(l) as { cli: string; args: string[]; stdin: string; cfAccount?: string; envNames: string[] }
+      );
   const stateNow = () => readFileSync(state, 'utf8');
   return { run, runWith, runCommand, calls, log, stateNow, dir, state, config };
 }
@@ -555,17 +563,14 @@ describe.concurrent('the media hosts cache rule', () => {
       ['rulesets', 'rules', 'edit', 'rs-1', 'rule-1', '-z', 'zone-1', '--body', '{}'],
       ['rulesets', 'entrypoint', 'update', 'http_request_cache_settings', '-z', 'zone-1'],
     ]) {
-      const res = spawnSync(process.execPath, [cf, ...argv], {
-        encoding: 'utf8',
-        env: { ...process.env, FAKE_STATE: h.state, FAKE_LOG: h.log },
-      });
+      const res = spawnSync(process.execPath, [cf, ...argv], { encoding: 'utf8' });
       expect([argv.join(' '), res.status === 0]).toEqual([argv.join(' '), false]);
     }
   });
 });
 
 describe.concurrent('the first admin password in Proton Pass', () => {
-  type Call = { cli: string; args: string[]; stdin: string };
+  type Call = { cli: string; args: string[]; stdin: string; envNames: string[] };
   const secretSets = (calls: Call[], name: string) =>
     calls.filter((c) => c.cli === 'gh' && c.args[0] === 'secret' && c.args[1] === 'set' && c.args[2] === name);
   const passOf = (h: ReturnType<typeof harness>) => (JSON.parse(h.stateNow()) as { pass: PassState }).pass;
@@ -860,8 +865,6 @@ describe.concurrent('finding site.json', () => {
       cwd,
       env: {
         PATH: `${path.join(h.dir, 'bin')}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
-        FAKE_STATE: h.state,
-        FAKE_LOG: h.log,
         PASS_VAULT_NAME: 'Test Vault',
         PASS_FOLDER_ID: 'fold-pw',
       },
@@ -961,19 +964,68 @@ describe.concurrent('a review round: output size, overlapping runs, paged lists'
   });
 });
 
-describe.concurrent('VERCEL_TOKEN reaches only the Vercel API call', () => {
-  const EXPORTED = 'SECRET-EXPORTED-VERCEL-TOKEN';
+describe.concurrent('the environment a child CLI gets', () => {
+  // Names a deny list would not know yet: the allow list passes none of them.
+  const SECRETS = {
+    VERCEL_TOKEN: 'SECRET-EXPORTED-VERCEL-TOKEN',
+    PEBBLE_INFRA_VALUES: '{"PG_ADMIN_URL":"SECRET-BUNDLED"}',
+    CANARY_ANYTHING: 'SECRET-CANARY',
+    AWS_SECRET_ACCESS_KEY: 'SECRET-AWS',
+  };
+  type Seen = { cli: string; envNames: string[] };
 
-  it('is seen by no neonctl, cf, gh or pass-cli in a real run or a dry run (domains has its own test)', async () => {
+  it('holds none of an exported token, a values bundle or any other name, in a real run or a dry run', () => {
     const real = harness();
-    expect(real.runWith({ VERCEL_TOKEN: EXPORTED }).status).toBe(0);
+    expect(real.runWith(SECRETS).status).toBe(0);
     const dry = harness();
-    expect(dry.runWith({ VERCEL_TOKEN: EXPORTED }, '--dry-run').status).toBe(0);
-    const calls = [...real.calls(), ...dry.calls()] as { sawToken?: boolean }[];
+    expect(dry.runWith(SECRETS, '--dry-run').status).toBe(0);
+    const calls = [...real.calls(), ...dry.calls()] as Seen[];
     expect(calls.length).toBeGreaterThan(50);
-    expect(calls.filter((c) => c.sawToken)).toEqual([]);
-    expect(real.calls().some((c) => JSON.stringify(c).includes(EXPORTED))).toBe(false);
+    for (const name of Object.keys(SECRETS)) {
+      expect([name, calls.filter((c) => c.envNames.includes(name))]).toEqual([name, []]);
+    }
+    for (const value of Object.values(SECRETS)) expect(JSON.stringify(real.calls())).not.toContain(value);
   });
+
+  it('gives gh its token variable and neonctl its key, each only to its own CLI', () => {
+    const h = harness();
+    expect(h.runWith({ GH_TOKEN: 'ghp-canary', NEON_API_KEY: 'neon-canary' }).status).toBe(0);
+    const calls = h.calls() as Seen[];
+    const withName = (name: string) => [...new Set(calls.filter((c) => c.envNames.includes(name)).map((c) => c.cli))];
+    expect(withName('GH_TOKEN')).toEqual(['gh']);
+    expect(withName('NEON_API_KEY')).toEqual(['neonctl']);
+  });
+});
+
+describe.concurrent('a fourth review round: Neon branches and hostname case', () => {
+  it('refuses to rename a default branch called staging to production, writing nothing', () => {
+    const h = harness({
+      neon: {
+        projects: [...OTHER_PROJECTS, { id: 'proj-1', name: 'pebbletech' }],
+        branches: [{ id: 'br-s', name: 'staging', default: true }],
+      },
+    });
+    const res = h.run();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('default branch is called staging: bootstrap will not rename it to production');
+    expect(h.calls().filter((c) => c.cli === 'neonctl' && ['rename', 'create'].includes(c.args[1] ?? ''))).toEqual([]);
+    expect(h.calls().filter((c) => c.cli === 'gh' && c.args.includes('-X') && c.args.includes('PUT'))).toEqual([]);
+  });
+
+  it.each([['WWW.pebbletech.my'], ['Pebbletech.my']])(
+    'refuses %s as a production site hostname, whatever its case',
+    (hostname) => {
+      const h = harness({ config: { productionSiteDomains: [{ hostname, zoneName: 'pebbletech.my' }] } });
+      const res = h.run();
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain(`site.json names ${hostname}: no code here makes DNS for the apex or www`);
+      const made = h
+        .calls()
+        .filter((c) => c.cli === 'cf' && c.args[0] === 'dns' && c.args[2] === 'create')
+        .map((c) => (JSON.parse(c.args[c.args.indexOf('--body') + 1]!) as { name: string }).name.toLowerCase());
+      expect(made.filter((name) => name === 'pebbletech.my' || name === 'www.pebbletech.my')).toEqual([]);
+    }
+  );
 });
 
 describe.concurrent('assertBootstrapHostname', () => {
@@ -1091,10 +1143,10 @@ describe.concurrent('site domains: Vercel TXT challenges after a deploy', () => 
       'GET /v9/projects/pebbletech-cms/domains',
       'POST /v9/projects/pebbletech-cms/domains/cms-pebbletech-stg.pebbletech.my/verify',
     ]);
-    const calls = d.h.calls() as { cli: string; args: string[]; stdin: string; sawToken: boolean }[];
+    const calls = d.h.calls() as { cli: string; args: string[]; stdin: string; envNames: string[] }[];
     expect(calls.some((c) => c.args.some((a) => a.includes(TOKEN)) || c.stdin.includes(TOKEN))).toBe(false);
     // Nor does any gh or cf the run starts inherit it.
-    expect(calls.filter((c) => c.sawToken)).toEqual([]);
+    expect(calls.filter((c) => c.envNames.includes('VERCEL_TOKEN'))).toEqual([]);
     expect(res.stdout + res.stderr).not.toContain(TOKEN);
   });
 

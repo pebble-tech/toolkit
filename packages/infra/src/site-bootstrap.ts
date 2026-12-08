@@ -173,6 +173,56 @@ export interface Runner {
   run(cmd: string, args: string[], opts?: RunOptions): RunResult;
 }
 
+// The environment a child CLI gets is built from an ALLOW LIST, never by removing names from the caller's: the caller's
+// environment can hold any secret (VERCEL_TOKEN, PEBBLE_INFRA_VALUES, a deploy key), and a deny list finds the next name
+// one review round late. Each CLI reads its own login from a file under HOME or XDG_*; nothing else is passed except a
+// token variable that CLI itself documents, and only to that CLI.
+const BASE_ENV = [
+  'PATH',
+  'HOME',
+  'USER',
+  'LOGNAME',
+  'SHELL',
+  'LANG',
+  'LANGUAGE',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TERM',
+  'TZ',
+  'TMPDIR',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_STATE_HOME',
+  'XDG_RUNTIME_DIR',
+  'DBUS_SESSION_BUS_ADDRESS',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'NODE_EXTRA_CA_CERTS',
+] as const;
+// Per CLI, beyond the base: the variables its own documentation reads for its login or host.
+const TOOL_ENV: Record<string, readonly string[]> = {
+  neonctl: ['NEON_API_KEY'],
+  gh: ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST', 'GH_CONFIG_DIR', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'],
+  cf: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_API_KEY', 'CLOUDFLARE_EMAIL'],
+  'pass-cli': [],
+};
+
+/** The environment `cmd` is started with: the base names, its own, and for cf the pinned account. */
+export function childEnv(cmd: string, env: NodeJS.ProcessEnv, cloudflareAccountId: string): NodeJS.ProcessEnv {
+  const names = [...BASE_ENV, ...(TOOL_ENV[cmd] ?? [])];
+  const picked: NodeJS.ProcessEnv = {};
+  for (const name of names) if (env[name] !== undefined) picked[name] = env[name];
+  if (cmd === 'cf') picked.CLOUDFLARE_ACCOUNT_ID = cloudflareAccountId;
+  return picked;
+}
+
 // Every cf child gets CLOUDFLARE_ACCOUNT_ID set to the pinned account: cf takes it first, so no command can pick another
 // account the login reaches (or prompt for one).
 export function processRunner(
@@ -192,12 +242,11 @@ export function processRunner(
       );
       if (skip) return { status: 0, stdout: '', stderr: '' };
       // cf prints result_info on stderr for list commands; only stdout is parsed, and neither is shown on success.
-      const childEnv = cmd === 'cf' ? { ...env, CLOUDFLARE_ACCOUNT_ID: cloudflareAccountId } : env;
       const res = spawnSync(cmd, argv, {
         input: opts.input,
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: childEnv,
+        env: childEnv(cmd, env, cloudflareAccountId),
         // A vault's item list can pass spawnSync's 1 MiB default, which would fail the call as if the CLI had.
         maxBuffer: MAX_OUTPUT,
       });
@@ -392,6 +441,13 @@ class Bootstrap {
     if (!branches.some((b) => b.name === 'production')) {
       const primary = branches.find((b) => b.default);
       if (!primary) throw new Error('Neon project has no default branch');
+      // Renaming it would make the branch staging's stored admin URL points at become production.
+      if (primary.name === 'staging') {
+        throw new Error(
+          "the Neon project's default branch is called staging: bootstrap will not rename it to production, since a " +
+            'staging login already stored for it would then reach production. Nothing was written; fix the branches by hand'
+        );
+      }
       this.sh.run('neonctl', ['branches', 'rename', primary.id, 'production', ...project], { mutates: true });
       // The rename may have taken the name the next check looks for (a default branch called staging).
       if (!this.sh.dryRun) branches = list();
@@ -507,7 +563,9 @@ class Bootstrap {
   // Cloudflare token, so Pulumi makes no DNS. Never overwrite or delete a record bootstrap did not make: say so and stop.
   siteDns(stage: Stage, zoneId: string) {
     for (const host of siteRecords(this.config, stage)) {
-      if (host === this.config.apex || host === `www.${this.config.apex}`) {
+      const lower = host.toLowerCase();
+      const apex = this.config.apex.toLowerCase();
+      if (lower === apex || lower === `www.${apex}`) {
         throw new Error(`site.json names ${host}: no code here makes DNS for the apex or www`);
       }
       const records = cfList<{ name: string; type: string; content?: string }>(this.sh, 'cf dns records list', [
@@ -828,7 +886,8 @@ export async function domains(config: SiteConfig, sh: Runner, log: (line: string
   const zones = cfList<ZoneRow>(sh, 'cf zones list', ['zones', 'list', '--name', apex]);
   const zoneId = zoneIn(zones, apex, config.cloudflareAccountId);
   const txtName = `_vercel.${apex}`;
-  const ours = (host: string) => host === apex || host.endsWith(`.${apex}`);
+  const ours = (host: string) =>
+    host.toLowerCase() === apex.toLowerCase() || host.toLowerCase().endsWith(`.${apex.toLowerCase()}`);
   // Hostnames whose records were made by hand: no code here makes their TXT challenge either.
   const handMade = new Set(config.productionSiteDomains.filter((d) => d.dns === false).map((d) => d.hostname));
 
@@ -867,7 +926,7 @@ export async function domains(config: SiteConfig, sh: Runner, log: (line: string
           log(`# ${project} ${host}: for the client to add in its zone: TXT ${name} ${value}`);
           continue;
         }
-        if (host === apex || host === `www.${apex}`) {
+        if (host.toLowerCase() === apex.toLowerCase() || host.toLowerCase() === `www.${apex.toLowerCase()}`) {
           throw new Error(`${host}: no code here makes DNS for the apex or www; verify it by hand`);
         }
         if (handMade.has(host)) {
@@ -1002,15 +1061,14 @@ export async function siteMain(argv: string[], io: SiteIo): Promise<number> {
       throw new Error(
         `CLOUDFLARE_ACCOUNT_ID is set to ${inherited} but site.json pins ${config.cloudflareAccountId}; unset it. Nothing was run`
       );
-    // The token is read once and left out of the environment every gh and cf this run starts inherits.
-    const { VERCEL_TOKEN: token = '', ...childEnv } = io.env;
+    // Read once, here. No child inherits it (or anything else not on the allow list above).
+    const token = io.env.VERCEL_TOKEN ?? '';
     if (command === 'domains') {
-      const sh = processRunner(dryRun, log, config.cloudflareAccountId, childEnv);
+      const sh = processRunner(dryRun, log, config.cloudflareAccountId, io.env);
       await domains(config, sh, log, { token, apiUrl: io.env.VERCEL_API_URL });
       return 0;
     }
-    // Every mode: no neonctl, cf, gh or pass-cli this run starts inherits VERCEL_TOKEN, exported or not.
-    const sh = processRunner(dryRun, log, config.cloudflareAccountId, childEnv);
+    const sh = processRunner(dryRun, log, config.cloudflareAccountId, io.env);
     // A dry run mints and stores nothing, so it needs no lock.
     const release = dryRun ? () => {} : acquireLock(lockPath(config.repo, tmpdir()), config.repo);
     try {

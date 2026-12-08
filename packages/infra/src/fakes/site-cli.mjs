@@ -9,21 +9,32 @@ import path from 'node:path';
 const cli = path.basename(process.argv[1]);
 const args = process.argv.slice(2);
 const stdin = process.stdin.isTTY ? '' : readFileSync(0, 'utf8');
-const state = JSON.parse(readFileSync(process.env.FAKE_STATE, 'utf8'));
-// sawToken: whether this process inherited VERCEL_TOKEN (admin.ts domains must not pass it on).
+// The run's state, call log and knobs sit beside the bin directory this fake is linked into: the site command gives its
+// children an allow-listed environment, so nothing here can come from an environment variable.
+const home = path.join(path.dirname(process.argv[1]), '..');
+const stateFile = path.join(home, 'state.json');
+const knobs = (() => {
+  try {
+    return JSON.parse(readFileSync(path.join(home, 'knobs.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+})();
+const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+// envNames: the names of the variables this process inherited (the site command must pass on only an allow list).
 appendFileSync(
-  process.env.FAKE_LOG,
-  `${JSON.stringify({ cli, args, stdin, sawToken: 'VERCEL_TOKEN' in process.env, cfAccount: process.env.CLOUDFLARE_ACCOUNT_ID })}\n`
+  path.join(home, 'calls.jsonl'),
+  `${JSON.stringify({ cli, args, stdin, envNames: Object.keys(process.env), cfAccount: process.env.CLOUDFLARE_ACCOUNT_ID })}\n`
 );
 const opt = (name) => args[args.indexOf(name) + 1];
 const out = (value) => process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value));
 const listed = (value) => {
   out(value);
   // FAKE_CF_RESULT_INFO: the paging cf reports for this list, when it is not the whole list on one page.
-  process.stderr.write(`result_info: ${process.env.FAKE_CF_RESULT_INFO ?? JSON.stringify({ count: value.length })}\n`);
+  process.stderr.write(`result_info: ${knobs.FAKE_CF_RESULT_INFO ?? JSON.stringify({ count: value.length })}\n`);
 };
 const dry = args.includes('--dry-run') || args.includes('--validate-only');
-const save = () => dry || writeFileSync(process.env.FAKE_STATE, JSON.stringify(state));
+const save = () => dry || writeFileSync(stateFile, JSON.stringify(state));
 const words = args.filter((a) => !a.startsWith('-'));
 const is = (...w) => w.every((x, i) => words[i] === x);
 
@@ -55,11 +66,11 @@ if (cli === 'neonctl') {
       {
         id: 'zone-1',
         name: opt('--name'),
-        account: { id: process.env.FAKE_CF_ZONE_ACCOUNT ?? 'acct-pinned' },
+        account: { id: knobs.FAKE_CF_ZONE_ACCOUNT ?? 'acct-pinned' },
       },
     ]);
   else if (is('accounts', 'list'))
-    listed((process.env.FAKE_CF_ACCOUNT ?? 'acct-pinned').split(',').map((id) => ({ id, name: 'Account' })));
+    listed((knobs.FAKE_CF_ACCOUNT ?? 'acct-pinned').split(',').map((id) => ({ id, name: 'Account' })));
   else if (is('accounts', 'tokens', 'create'))
     out(dry ? { dryRun: true } : { id: `tokid-${opt('--name')}`, value: `SECRET-R2-${opt('--name')}` });
   else if (is('r2', 'buckets', 'get')) process.exit(state.buckets.includes(words[3]) ? 0 : 1);
@@ -76,7 +87,7 @@ if (cli === 'neonctl') {
       process.stderr.write('Missing required argument: bucket-name\n');
       process.exit(1);
     }
-    if (process.env.FAKE_CF_DOMAINS_FAIL === '1') {
+    if (knobs.FAKE_CF_DOMAINS_FAIL === '1') {
       process.stderr.write('Authentication error [10000]\n');
       process.exit(1);
     }
@@ -139,7 +150,7 @@ if (cli === 'neonctl') {
   // Proton Pass CLI 2.7.0. `folder list --output json` prints a bare array of
   // {id, share_id, parent_folder_id (null at the root), content: {name}}, checked on the Mac. Item shapes are still
   // assumed. Every call names the vault the run was given (PASS_VAULT_NAME).
-  if (opt('--vault-name') !== (process.env.FAKE_PASS_VAULT ?? 'Test Vault')) process.exit(4);
+  if (opt('--vault-name') !== (knobs.FAKE_PASS_VAULT ?? 'Test Vault')) process.exit(4);
   if (args.includes('--password')) process.exit(5);
   if (is('folder', 'list')) out(state.pass.folders);
   else if (is('folder', 'create')) {
@@ -150,11 +161,11 @@ if (cli === 'neonctl') {
     // item list has no --folder-id flag; it lists the vault.
     if (args.includes('--folder-id')) process.exit(2);
     // FAKE_PASS_ITEMS_SHAPE=bad: the list under another key, as if pass-cli renamed it; items hold passwords.
-    out(process.env.FAKE_PASS_ITEMS_SHAPE === 'bad' ? { results: state.pass.items } : state.pass.items);
+    out(knobs.FAKE_PASS_ITEMS_SHAPE === 'bad' ? { results: state.pass.items } : state.pass.items);
   } else if (is('item', 'create', 'login')) {
     if (opt('--from-template') !== '-') process.exit(3);
     const item = JSON.parse(stdin);
-    if (process.env.FAKE_PASS_FAIL === '1') process.exit(6);
+    if (knobs.FAKE_PASS_FAIL === '1') process.exit(6);
     state.pass.items.push({ id: `item-${state.pass.items.length + 1}`, folder_id: opt('--folder-id'), ...item });
     save();
     out({ id: 'item-new' });
@@ -168,7 +179,7 @@ if (cli === 'neonctl') {
     if (route.endsWith('/environments') && method === 'GET') {
       const names = Object.keys(state.environments ?? {});
       const page =
-        process.env.FAKE_GH_ENVS_SHAPE === 'bad'
+        knobs.FAKE_GH_ENVS_SHAPE === 'bad'
           ? { total_count: names.length }
           : { total_count: names.length, environments: names.map((name) => ({ name })) };
       out(args.includes('--slurp') ? [page] : page);
@@ -187,7 +198,7 @@ if (cli === 'neonctl') {
         const pages = [];
         for (let i = 0; i < all.length || i === 0; i += 2) pages.push({ branch_policies: all.slice(i, i + 2) });
         // FAKE_GH_POLICIES_SHAPE=bad: a page whose policies are an object, not a list (gh's output changed shape).
-        if (process.env.FAKE_GH_POLICIES_SHAPE === 'bad') pages[0] = { branch_policies: { SECRET_VALUE: 'x' } };
+        if (knobs.FAKE_GH_POLICIES_SHAPE === 'bad') pages[0] = { branch_policies: { SECRET_VALUE: 'x' } };
         out(args.includes('--paginate') && args.includes('--slurp') ? pages : pages[0]);
       } else {
         const field = (name) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1);
