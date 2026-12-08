@@ -173,8 +173,11 @@ type Add = (rule: WorkflowRule, job: string, message: string) => void;
 export interface Call {
   /** The called workflow with the caller's inputs written in, its secrets renamed, and its jobs keyed and ordered. */
   raw: Record<string, any>;
-  /** The caller's secret names it passes: all that `toJSON(secrets)` holds in the called jobs. */
-  passed: ReadonlySet<string>;
+  /**
+   * What `toJSON(secrets)` holds in the called jobs: each key the called workflow declares and the caller passes, to the
+   * caller's secret it is passed from.
+   */
+  passed: ReadonlyMap<string, string>;
   /** The secrets the caller passes, by the called workflow's name, as the caller's name. */
   renamed: Readonly<Record<string, string>>;
 }
@@ -248,11 +251,11 @@ export function expandCall(
       id,
       `${id} calls ${called}, which ${directory} does not hold: install the version its pin is tagged at`
     );
-    return { raw: { jobs: {} }, passed: new Set(), renamed: {} };
+    return { raw: { jobs: {} }, passed: new Map(), renamed: {} };
   }
   const source = parse(readFileSync(path, 'utf8')) as Record<string, any>;
   const declared = source.on?.workflow_call ?? {};
-  const inputs = (declared.inputs ?? {}) as Record<string, { required?: boolean; default?: unknown }>;
+  const inputs = (declared.inputs ?? {}) as Record<string, { required?: boolean; default?: unknown; type?: string }>;
   const secrets = (declared.secrets ?? {}) as Record<string, unknown>;
 
   const renamed: Record<string, string> = {};
@@ -266,9 +269,17 @@ export function expandCall(
       else renamed[name] = from;
     }
   }
+  if (job.concurrency !== undefined) {
+    add('call', id, `${id} sets concurrency on the caller job; ${called}'s jobs hold their own groups`);
+  }
   const given = (job.with ?? {}) as Record<string, unknown>;
   for (const name of Object.keys(given)) {
     if (!(name in inputs)) add('call', id, `${id} passes the input ${name}, which ${called} does not declare`);
+  }
+  for (const [name, value] of Object.entries(given)) {
+    if (inputs[name]?.type === 'boolean' && typeof value !== 'boolean' && !WHOLE.test(String(value))) {
+      add('call', id, `${id} passes the boolean input ${name} as ${JSON.stringify(value)}, not true or false`);
+    }
   }
   const values: Record<string, unknown> = {};
   for (const [name, input] of Object.entries(inputs)) {
@@ -304,14 +315,14 @@ export function expandCall(
   };
   // A workflow-level group in the called file would be a second group on the run; the caller holds the run's.
   if (top.concurrency !== undefined) delete raw.concurrency;
-  return { raw, passed: new Set(Object.values(renamed)), renamed };
+  return { raw, passed: new Map(Object.entries(renamed)), renamed };
 }
 
 /** The caller file's own jobs, and one workflow per call of a shared workflow, each as GitHub runs it. */
 function readAll(path: string, directory: string, add: Add) {
   const own = read(path);
   const file = own.workflow.file;
-  const found: { workflow: Workflow; raw: Record<string, any>; passed?: ReadonlySet<string> }[] = [];
+  const found: { workflow: Workflow; raw: Record<string, any>; passed?: ReadonlyMap<string, string> }[] = [];
   const kept: Record<string, any> = {};
   for (const [key, job] of Object.entries((own.raw.jobs ?? {}) as Record<string, any>)) {
     const call = expandCall(file, key, job ?? {}, own.raw.concurrency, directory, add);
@@ -333,8 +344,8 @@ interface Variant {
   raw: unknown;
   /** The job's `strategy.matrix` is not a literal mapping, so how many copies run is unknown. */
   opaque: boolean;
-  /** In a called shared workflow: the caller's secret names passed to it, all `toJSON(secrets)` holds there. */
-  passed?: ReadonlySet<string>;
+  /** In a called shared workflow: each key `toJSON(secrets)` holds there, to the caller's secret passed as it. */
+  passed?: ReadonlyMap<string, string>;
 }
 
 const EXPRESSION = /\$\{\{\s*([A-Za-z_][\w.-]*)\s*\}\}/g;
@@ -385,7 +396,7 @@ function variants({
 }: {
   workflow: Workflow;
   raw: Record<string, any>;
-  passed?: ReadonlySet<string>;
+  passed?: ReadonlyMap<string, string>;
 }): Variant[] {
   const { jobs: _jobs, ...top } = raw;
   return Object.entries(workflow.jobs).flatMap(([key, job]) => {
@@ -679,9 +690,14 @@ function stateRule({ options, touches, add }: Context): void {
 }
 
 const ALWAYS_SET = new Set(['GITHUB_TOKEN']);
-/** What `toJSON(secrets)` holds of an environment's table: all of it, or in a called workflow only what was passed. */
+/**
+ * The keys `toJSON(secrets)` holds with a value from an environment's table: all of it, or in a called workflow each
+ * key the caller passes from a secret in the table (the key is the called workflow's name, not the caller's).
+ */
 const valuesOf = (variant: Variant, table: readonly string[]) =>
-  variant.passed ? table.filter((name) => variant.passed!.has(name)) : table;
+  variant.passed ? [...variant.passed].filter(([, from]) => table.includes(from)).map(([key]) => key) : table;
+/** The environment secret behind a `toJSON(secrets)` key. */
+const sourceOf = (variant: Variant, key: string) => (variant.passed ? variant.passed.get(key) : key);
 const viaValues = (env: Record<string, string>) => env.PEBBLE_INFRA_VALUES === '${{ toJSON(secrets) }}';
 
 /** The variables a `pebble-infra` command reads from its values: entries for configure, up and preview, and the admin URL of a preview database. */
@@ -739,7 +755,7 @@ function secretsRule({ options, variants, touches, add }: Context): void {
     // toJSON(secrets) on a step that runs no pebble-infra command hands it every secret.
     for (const step of variant.job.steps) {
       if (viaValues(stepEnv(variant, step)) && !touches.some((t) => t.variant === variant && t.step === step))
-        for (const name of valuesOf(variant, table)) seen.add(name);
+        for (const key of valuesOf(variant, table)) seen.add(sourceOf(variant, key)!);
     }
   }
 
@@ -763,7 +779,10 @@ function secretsRule({ options, variants, touches, add }: Context): void {
     const has = (name: string) => (derived[name] ? derived[name].every((s) => given.has(s)) : given.has(name));
     if (values && table && environment) {
       const seen = (read[environment] ??= new Set());
-      for (const name of wanted.flatMap((n) => [n, ...(derived[n] ?? [])])) if (table.includes(name)) seen.add(name);
+      for (const key of wanted.flatMap((n) => [n, ...(derived[n] ?? [])])) {
+        const name = sourceOf(variant, key);
+        if (name !== undefined && table.includes(name)) seen.add(name);
+      }
     }
     const missing = required.filter((name) => !has(name));
     if (missing.length > 0) {

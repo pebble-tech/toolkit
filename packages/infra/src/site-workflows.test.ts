@@ -186,6 +186,22 @@ describe('checkWorkflows on the stubs and the shared workflows', () => {
       ['state', 'preview-production.yml#preview/preview'],
     ],
     [
+      "a secret the entries need, passed only under another key (toJSON(secrets) holds the called workflow's keys)",
+      {
+        stub: [
+          'deploy-production.yml',
+          (t) =>
+            t
+              .replace(/^ +PG_ADMIN_URL: .*\n/m, '')
+              .replace(
+                'VERCEL_API_TOKEN: ${{ secrets.VERCEL_API_TOKEN }}',
+                'VERCEL_API_TOKEN: ${{ secrets.PG_ADMIN_URL }}'
+              ),
+        ],
+      },
+      ['secrets', 'deploy-production.yml#release/deploy'],
+    ],
+    [
       'a secret the entries need, not passed',
       { stub: ['deploy-production.yml', (t) => t.replace(/^ +PG_ADMIN_URL: .*\n/m, '')] },
       ['secrets', 'deploy-production.yml#release/deploy'],
@@ -232,6 +248,18 @@ describe('checkWorkflows on the stubs and the shared workflows', () => {
       'deploy-staging.yml',
       (t) => t.replace(/^ +product: .*\n/m, ''),
       "leaves out site-deploy-staging.yml's required input product",
+    ],
+    [
+      'a quoted boolean',
+      'deploy-staging.yml',
+      (t) => t.replace('stamp-create-api-key: false', "stamp-create-api-key: 'false'"),
+      'passes the boolean input stamp-create-api-key as "false", not true or false',
+    ],
+    [
+      'a group on the caller job',
+      'deploy-staging.yml',
+      (t) => t.replace('    uses: ', '    concurrency:\n      group: x\n      cancel-in-progress: true\n    uses: '),
+      'sets concurrency on the caller job',
     ],
     [
       'a toolkit-ref other than the pin',
@@ -315,11 +343,11 @@ function valueSecrets(job: object): string[] {
 function renderJob(
   job: Record<string, any>,
   top: Record<string, any>,
-  options: { ifs: unknown[]; permissions: unknown; strip?: string; passed?: ReadonlySet<string> }
+  options: { ifs: unknown[]; permissions: unknown; strip?: string; passed?: ReadonlyMap<string, string> }
 ): RenderedJob {
   const explicit = [...JSON.stringify(job).matchAll(/\bsecrets\.([A-Za-z_]\w*)/g)].map(([, name]) => name!);
   const values = JSON.stringify(job).includes('toJSON(secrets)')
-    ? valueSecrets(job).filter((name) => !options.passed || options.passed.has(name))
+    ? valueSecrets(job).filter((name) => !options.passed || ENVIRONMENT.includes(options.passed.get(name) ?? ''))
     : [];
   return {
     if: options.ifs.filter((x): x is string => typeof x === 'string'),

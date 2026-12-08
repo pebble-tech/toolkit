@@ -1222,7 +1222,9 @@ and `ci / cms-build`. Rename them in the branch's required checks when the calle
 Each caller pins the toolkit commit tagged `@pebbletech/infra@<version>`, the version `infra/` installs, in `uses:` and
 (staging, production) `toolkit-ref`, the same sha, with the comment `# @pebbletech/infra@<version>`. Bump
 `@pebbletech/infra` and every pin together: `checkWorkflows` checks a caller against the shared workflow this package
-ships, which is that commit's file.
+ships, which is that commit's file. `checkWorkflows` cannot tell which commit a sha is: a caller left at an older sha
+after the package moves on still passes it. The site's pin test (one sha everywhere, each commented with the version
+`infra/` installs) is what ties the two; keep it.
 
 ### Check the callers
 
@@ -1230,7 +1232,10 @@ ships, which is that commit's file.
 written in and each secret renamed to the name the caller passes, under `<file>#<caller job>/<called job>`. The site's
 test lists its callers in `workflows` and changes nothing else. It also checks the call itself (rule `call`): the ref
 is a full commit sha, `toolkit-ref` is that sha, no `secrets: inherit`, each secret is passed as
-`${{ secrets.NAME }}`, and no input or secret the workflow does not declare, nor a required input left out.
+`${{ secrets.NAME }}`, a boolean input is a YAML boolean, the caller job holds no concurrency group of its own, and no
+input or secret the workflow does not declare, nor a required input left out. `toJSON(secrets)` in a called job holds
+the called workflow's keys, so an entry counts as set only when the caller passes that key from a secret its
+environment sets.
 `toolkitWorkflowPath('site-deploy-staging.yml')` (from `@pebbletech/infra/testing`) is the shipped file, for a site
 test that reads it (the stack outputs its steps read, say). `toolkitWorkflows` points the check at another directory.
 
