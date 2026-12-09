@@ -85,7 +85,7 @@ publisher set up on npm first: see [Publishing a new package for the first time]
 ### Publishing a new package for the first time
 
 The release workflow publishes with a trusted publisher and no token, so a new package needs one on npm before its
-first release. Kong does this by hand from his npm account (npm 11.10 or later); an agent never publishes to npm.
+first release. Kong does this by hand from his npm account (npm 11.15 or later; `npm trust github --help` must list `--allow-publish`); an agent never publishes to npm.
 
 1. Register the trusted publisher. This works before the package exists, and it creates the package name:
 
