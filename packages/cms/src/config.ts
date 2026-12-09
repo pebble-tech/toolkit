@@ -74,6 +74,18 @@ export interface CmsConfigOptions {
    * lines with error and fatal on stderr and the rest on stdout.
    */
   logger?: Config['logger'];
+  /**
+   * Only people read or change a user; a machine account (preview reader, service role) cannot read or update even its
+   * own user, so a leaked key cannot rotate itself. Default `true`. `false` gives every signed-in user their own user.
+   */
+  usersArePeopleOnly?: boolean;
+  /**
+   * Let Payload's Postgres adapter push the collections straight into the database outside production. Default
+   * `false`: migrations are the only way the schema changes, in every stage.
+   */
+  schemaPush?: boolean;
+  /** Payload's anonymous usage telemetry. Default `false`. */
+  telemetry?: boolean;
 }
 
 function devOrTest(): boolean {
@@ -257,6 +269,8 @@ function storagePlugins(
 /**
  * The shared Payload config for a client site's CMS: Postgres on the `cms` schema, R2 media with browser uploads
  * capped at `maxUploadBytes`, the Lexical editor, locales, users and media, and types written with `declare: false`.
+ * The site policy is on unless an option opts out: people-only users (`usersArePeopleOnly`), no schema push
+ * (`schemaPush`) and no telemetry (`telemetry`).
  * Export its result as `payload.config.ts`'s default.
  */
 export function createCmsConfig(options: CmsConfigOptions = {}): Promise<SanitizedConfig> {
@@ -282,7 +296,7 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
         : {}),
     },
     collections: [
-      createUsersCollection({ serviceRoles: options.serviceRoles }),
+      createUsersCollection({ serviceRoles: options.serviceRoles, peopleOnly: options.usersArePeopleOnly ?? true }),
       createMediaCollection(),
       ...(options.collections ?? []),
     ],
@@ -304,10 +318,12 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
     upload: { limits: { fileSize: maxUploadBytes } },
     db: postgresAdapter({
       schemaName: CMS_SCHEMA,
+      push: options.schemaPush ?? false,
       migrationDir: options.migrationDir,
       pool: { ...options.pool, connectionString: options.databaseUrl ?? process.env.DATABASE_URL },
     }),
     sharp: options.sharp,
+    telemetry: options.telemetry ?? false,
     plugins: [
       ...(storage ? storagePlugins(storage, options.storageCollections ?? []) : []),
       ...(options.plugins ?? []),

@@ -33,6 +33,14 @@ const selfOrAdmin: Access = ({ req }) => {
   return false;
 };
 
+// Only people read or change a user: an admin everyone, an editor only themselves. A machine account (the preview
+// reader, a service role) gets nothing, so a leaked key cannot rotate itself or read its own email. Payload's API-key
+// login finds the user with overrideAccess, so the key still works.
+const adminOrOwnEditor: Access = ({ req }) => {
+  if (hasRole(req.user, ADMIN)) return true;
+  return req.user && hasRole(req.user, EDITOR) ? { id: { equals: req.user.id } } : false;
+};
+
 function apiKeyOnlyFor(roles: readonly string[]): CollectionBeforeChangeHook {
   return ({ data, originalDoc }) => {
     const enabled = data.enableAPIKey ?? originalDoc?.enableAPIKey;
@@ -50,11 +58,17 @@ export interface UsersOptions {
    * cannot log in to the admin.
    */
   serviceRoles?: string[];
+  /**
+   * Only people read or change a user: an admin everyone, an editor only themselves, and a machine account (the preview
+   * reader, a service role) nobody, not even itself. Default `false` here, which lets every signed-in user read and
+   * update their own user; `createCmsConfig` turns it on unless told otherwise.
+   */
+  peopleOnly?: boolean;
 }
 
 /**
  * Users with `admin`, `editor` and `preview-reader` roles (plus any `serviceRoles`). Admins manage users; everyone
- * else sees and edits only themselves and cannot change a role. Only admins and editors may open the admin. API keys
+ * else sees and edits only themselves and cannot change a role (with `peopleOnly`, machine accounts not even that). Only admins and editors may open the admin. API keys
  * are for the preview reader and service roles only.
  */
 export function createUsersCollection(options: UsersOptions = {}): CollectionConfig {
@@ -68,8 +82,8 @@ export function createUsersCollection(options: UsersOptions = {}): CollectionCon
     access: {
       admin: ({ req }) => hasRole(req.user, ADMIN, EDITOR),
       create: isAdmin,
-      read: selfOrAdmin,
-      update: selfOrAdmin,
+      read: options.peopleOnly ? adminOrOwnEditor : selfOrAdmin,
+      update: options.peopleOnly ? adminOrOwnEditor : selfOrAdmin,
       delete: isAdmin,
       unlock: isAdmin,
     },

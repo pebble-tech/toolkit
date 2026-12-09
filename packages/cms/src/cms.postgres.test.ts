@@ -224,6 +224,8 @@ describe.skipIf(skipped)(`@pebbletech/cms on Postgres${skipped ? ` (${skipReason
 
     config = await createCmsConfig({
       databaseUrl: databaseUrl(DATABASE),
+      // This database has no migrations: the tables come from Payload's dev push, the opt-out of the no-push default.
+      schemaPush: true,
       collections: [pages, stamps, ...uploads, albums],
       storageCollections: [
         'stamp-uploads',
@@ -249,6 +251,25 @@ describe.skipIf(skipped)(`@pebbletech/cms on Postgres${skipped ? ` (${skipReason
     if (pool && !pool.ended) await pool.end();
     await new Promise((resolve) => server?.close(resolve));
     await sql('postgres', `DROP DATABASE IF EXISTS ${DATABASE}`);
+  });
+
+  test('by default the schema is not pushed: a fresh database gets no tables, and telemetry is off', async () => {
+    const empty = `${DATABASE}_nopush`;
+    await sql('postgres', `CREATE DATABASE ${empty}`);
+    // Payload starts inside the try, so a start that fails still drops the database.
+    let bare: Awaited<ReturnType<typeof getPayload>> | undefined;
+    try {
+      const defaults = await createCmsConfig({ databaseUrl: databaseUrl(empty) });
+      bare = await getPayload({ config: defaults, key: 'nopush' });
+      expect(defaults.telemetry).toBe(false);
+      const tables = await sql(empty, `SELECT table_name FROM information_schema.tables WHERE table_schema = 'cms'`);
+      expect(tables).toEqual([]);
+    } finally {
+      await bare?.destroy();
+      const pool = (bare?.db as unknown as { pool?: { ended: boolean; end(): Promise<void> } } | undefined)?.pool;
+      if (pool && !pool.ended) await pool.end();
+      await sql('postgres', `DROP DATABASE IF EXISTS ${empty}`);
+    }
   });
 
   test('every Payload table is in the cms schema and public stays empty', async () => {
@@ -352,6 +373,32 @@ describe.skipIf(skipped)(`@pebbletech/cms on Postgres${skipped ? ` (${skipReason
         body: { email: 'anon@example.com', password: PASSWORD },
       });
       expect(anonymous.status).toBe(403);
+    });
+
+    test('users are people only: a machine key cannot read or change its own user, an editor sees only themselves', async () => {
+      const users = (await api('/users', { auth: adminAuth })).json.docs as { id: number; email: string }[];
+      const previewId = users.find((user) => user.email === 'preview@example.com')!.id;
+      expect((await api(`/users/${previewId}`, { auth: previewAuth })).status).toBe(403);
+      const rename = await api(`/users/${previewId}`, {
+        method: 'PATCH',
+        auth: previewAuth,
+        body: { email: 'x@example.com' },
+      });
+      expect(rename.status).toBe(403);
+      expect((await api(`/users/${previewId}`, { auth: adminAuth })).json.email).toBe('preview@example.com');
+      const own = (await api('/users', { auth: editorAuth })).json.docs as { id: number }[];
+      expect(own.map((user) => user.id)).toEqual([editorId]);
+    });
+
+    test('a machine key gets no user from /users/me, which reads through the same access; an editor and an admin do', async () => {
+      // Payload's `me` reads the signed-in user with findByID and overrideAccess false, so the people-only rule applies.
+      for (const auth of [previewAuth, `users API-Key ${submitterKey}`]) {
+        const me = await api('/users/me', { auth });
+        expect(me.status).toBeGreaterThanOrEqual(400);
+        expect(JSON.stringify(me.json)).not.toContain('@example.com');
+      }
+      expect((await api('/users/me', { auth: editorAuth })).json.user.id).toBe(editorId);
+      expect((await api('/users/me', { auth: adminAuth })).json.user.email).toBe(ADMIN_EMAIL);
     });
 
     test('the preview reader can call the API with its key but cannot open the admin; an editor can', async () => {
