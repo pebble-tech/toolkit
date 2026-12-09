@@ -1192,17 +1192,24 @@ Inputs:
 - `verify-setup` (CI, empty): shell run in the verify job after the install and before `pnpm verify`, for a site whose
   tests need more (a browser: `pnpm exec playwright install --with-deps chromium`). Empty skips the step.
 
-Secrets, each passed by name from the caller (`NAME: ${{ secrets.NAME }}`), never `secrets: inherit`. Inside a
-reusable workflow `toJSON(secrets)` holds only what the caller passed, so `PEBBLE_INFRA_VALUES` gets exactly these:
+Secrets the workflows declare, each passed by name from the caller (`NAME: ${{ secrets.NAME }}`), never `secrets:
+inherit`:
 
 - staging: `AWS_DEPLOY_ROLE_ARN`, `PG_ADMIN_URL`, `VERCEL_API_TOKEN`, `VERCEL_TOKEN_MARKETING`, `VERCEL_TOKEN_CMS`,
   `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `FIRST_ADMIN_PASSWORD`, `SLACK_POSTCARD_WEBHOOK_URL_STAGING`;
 - production: the same with `SLACK_POSTCARD_WEBHOOK_URL` in place of the staging webhook;
-- production preview: production's, less `FIRST_ADMIN_PASSWORD` (it seeds nothing);
+- production preview: production's, less `FIRST_ADMIN_PASSWORD` (it reads none of it);
 - CI: none.
 
 They stay secrets of the `staging` and `production` environments: the toolkit job sets `environment:`, so it receives
 the environment's value (as for [site-deploy](#the-vercel-token)).
+
+What `PEBBLE_INFRA_VALUES: ${{ toJSON(secrets) }}` holds in these jobs is not verified against GitHub. If a called job
+that sets `environment:` sees that environment's secrets without the caller passing them, `toJSON(secrets)` holds every
+one of them, `FIRST_ADMIN_PASSWORD` in the production preview included. That is what the sites' own copies handed it
+before, so the scope is never wider than before; the list above is what each workflow reads, not a proven narrowing.
+`pebble-infra` reads only the entries' names from it. `checkWorkflows` and the goldens count only the passed names
+toward a required entry, so a caller that leaves out a needed secret still fails the check.
 
 What does not move to an input: the GitHub environments (`staging`, `production`: the only ones each deploy role
 trusts), the `pulumi-staging` and `pulumi-prod` groups, the state buckets and KMS aliases, the release gate (the
