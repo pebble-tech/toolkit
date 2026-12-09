@@ -14,6 +14,17 @@ export function requireLocalUrl(label: string, value: string): URL {
   } catch {
     throw new Error(`${label} is not a URL`);
   }
+  // The URL goes on to clients with their own parsers (curl, a script, an HTTP library), which may not read the host
+  // where `new URL` does: it turns `\` into `/`, drops tabs and newlines, decodes `%6c` in a host, and takes the host
+  // after the last `@`. Take only a URL whose written host is the one `new URL` found, with no `@`, `\` or whitespace.
+  const written = /^[a-z][a-z\d+.-]*:\/\/([^/?#]*)/i.exec(value)?.[1];
+  if (
+    written === undefined ||
+    /[@\\\s\p{Cc}]/u.test(value) ||
+    written.replace(/:\d*$/, '').toLowerCase() !== url.hostname
+  ) {
+    throw new Error(`${label} must be a plain URL on this machine: no user, password, @, backslash or space in it`);
+  }
   if (!isLocalHost(url.hostname)) {
     throw new Error(`${label} must be on this machine (127.0.0.1 or localhost), not ${url.hostname}`);
   }
@@ -61,8 +72,16 @@ export function requireLocalDatabaseServer(
   const match = /^postgres(?:ql)?:\/\/([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#.*)?$/.exec(adminUrl);
   if (!match) return refuse(adminUrl, 'not a postgresql:// URL');
   const authority = match[1] ?? '';
+  const path = match[2] ?? '';
   const query = match[3] ?? '';
-  const hostList = authority.slice(authority.lastIndexOf('@') + 1);
+  // libpq ends the user part at the first `@` before any `/`, and does not stop at `?`: it reads
+  // `localhost?port=1@remote/db` as the user `localhost?port=1` at the host `remote`, where this parser would see the
+  // host localhost. So an `@` is taken only once and only before the path and the query, where the two agree; a real
+  // `@` in a user, password, name or value is written `%40`.
+  if (path.includes('@') || query.includes('@') || authority.indexOf('@') !== authority.lastIndexOf('@')) {
+    return refuse(adminUrl, 'a literal @ outside the user and password');
+  }
+  const hostList = authority.slice(authority.indexOf('@') + 1);
   if (hostList.includes(',')) return refuse(adminUrl, 'more than one host');
   // `host`, `host:port`, `[::1]` or `[::1]:5432`; a percent-encoded host is a socket folder.
   const hostMatch = /^(?:\[([^\]]*)\]|([^:]*))(?::\d*)?$/.exec(hostList);
@@ -74,6 +93,8 @@ export function requireLocalDatabaseServer(
     return refuse(adminUrl, 'a host it cannot read');
   }
   if (!isLocalPostgresHost(host)) return refuse(adminUrl, `host ${host}`);
+  // libpq decodes each key before it reads it, so `%68ost` is `host`: count keys only once decoded.
+  const keys: string[] = [];
   for (const pair of query === '' ? [] : query.split('&')) {
     const [rawKey = '', rawValue = ''] = pair.split('=');
     let key: string;
@@ -84,21 +105,20 @@ export function requireLocalDatabaseServer(
     } catch {
       return refuse(adminUrl, 'a parameter it cannot read');
     }
+    keys.push(key);
     // A socket folder given as `host=` is fine when the URL has no host of its own, and only then.
     if (key === 'host' && hostList === '' && value.startsWith('/') && isLocalSocketFolder(value)) continue;
     if (!HARMLESS_PARAMETERS.has(key)) return refuse(adminUrl, `parameter ${key}`);
   }
-  if (query.split('&').filter((pair) => decodeURIComponent(pair.split('=')[0] ?? '') === 'host').length > 1) {
-    return refuse(adminUrl, 'more than one host parameter');
-  }
+  const hostParameters = keys.filter((key) => key === 'host').length;
+  if (hostParameters > 1) return refuse(adminUrl, 'more than one host parameter');
   // Variables libpq reads whatever the URL says: an address or a service file can point it elsewhere. PGHOST fills in
   // only a URL that names no host.
   for (const name of ['PGHOSTADDR', 'PGSERVICE', 'PGSERVICEFILE'] as const) {
     const value = env[name];
     if (value && !(name === 'PGHOSTADDR' && isLocalHost(value))) return refuse(adminUrl, `${name} is set`);
   }
-  const hostParameter = query.split('&').some((pair) => pair.split('=')[0] === 'host');
-  if (hostList === '' && !hostParameter && env.PGHOST && !isLocalPostgresHost(env.PGHOST)) {
+  if (hostList === '' && hostParameters === 0 && env.PGHOST && !isLocalPostgresHost(env.PGHOST)) {
     return refuse(adminUrl, 'PGHOST is set');
   }
 }

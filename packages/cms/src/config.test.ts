@@ -1,3 +1,4 @@
+import type { PostgresAdapter } from '@payloadcms/db-postgres';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import { DEFAULT_MAX_UPLOAD_BYTES, createCmsConfig } from './index.js';
@@ -262,6 +263,13 @@ describe('site policy', () => {
     const access = await usersAccess({ usersArePeopleOnly: false });
     expect(await access.read!(asUser('preview-reader'))).toEqual({ id: { equals: 7 } });
     expect(await access.update!(asUser('preview-reader'))).toEqual({ id: { equals: 7 } });
+  });
+
+  test('the Postgres adapter does not push the schema unless asked for', async () => {
+    const push = async (options: Parameters<typeof createCmsConfig>[0] = {}) =>
+      ((await createCmsConfig(options)).db.init({ payload: {} as never }) as PostgresAdapter).push;
+    expect(await push()).toBe(false);
+    expect(await push({ schemaPush: true })).toBe(true);
   });
 
   test('telemetry is off unless asked for', async () => {

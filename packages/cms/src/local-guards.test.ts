@@ -7,6 +7,8 @@ describe('the local end-to-end guard', () => {
   test('takes this machine', () => {
     expect(requireLocalUrl('CMS', 'http://127.0.0.1:3199').hostname).toBe('127.0.0.1');
     expect(requireLocalUrl('CMS', 'http://localhost:3199').hostname).toBe('localhost');
+    expect(requireLocalUrl('CMS', 'http://LOCALHOST:3199/api?x=1').hostname).toBe('localhost');
+    expect(requireLocalUrl('CMS', 'http://[::1]:3199').hostname).toBe('[::1]');
   });
 
   test.each([
@@ -15,6 +17,13 @@ describe('the local end-to-end guard', () => {
     'https://bfa.pebbletech.my',
     'http://127.0.0.1.example.com',
     'not a url',
+    // `new URL` finds localhost in each; curl, a script or a plainer parser can find the other host.
+    'http://127.0.0.1:3199\\@cms.example.com',
+    'http://localhost:3199#@cms.example.com',
+    'http://localhost:3199/?next=@cms.example.com',
+    'http://cms.example.com@localhost:3199',
+    'http://%6cocalhost:3199',
+    'http://local\thost:3199',
   ])('refuses the CMS at %s', (value) => {
     expect(() => requireLocalUrl('CMS', value)).toThrow(/CMS/);
   });
@@ -34,6 +43,8 @@ describe('the local end-to-end guard', () => {
     'postgresql://%2Ftmp/postgres',
     'postgresql:///postgres?host=/var/run/postgresql',
     'postgresql://localhost/postgres?sslmode=disable&connect_timeout=5',
+    'postgresql://u%40x:p%40ss%3Fw@localhost/postgres',
+    'postgresql:///postgres?%68ost=%2Ftmp',
   ])('takes the database server at %s', (value) => {
     expect(() => requireLocalDatabaseServer(value, {})).not.toThrow();
   });
@@ -69,6 +80,13 @@ describe('the local end-to-end guard', () => {
     'postgresql://localhost.example.com/postgres',
     'postgresql://127.0.0.1.example.com/postgres',
     'postgresql://localhost@db.example.com/postgres',
+    // libpq ends the user part at the first @ before a /, even past a ?: each of these connects to 127.0.0.2.
+    'postgresql://localhost?port=5432@127.0.0.2/postgres',
+    'postgresql://:?port=5432@127.0.0.2/postgres',
+    'postgresql://?sslmode=disable@127.0.0.2/postgres',
+    // An @ in the path (a real one is %40), or a second @ in the authority, which libpq and a URL parser split apart.
+    'postgresql://localhost/postgres@127.0.0.2',
+    'postgresql://u@127.0.0.2@localhost/postgres',
     'host=db.example.com dbname=postgres',
     'mysql://localhost/postgres',
     '',
@@ -109,5 +127,9 @@ describe('the local end-to-end guard', () => {
     }
     expect(() => requireLocalDatabaseServer('postgresql:///postgres', { PGHOST: '/var/run/postgresql' })).not.toThrow();
     expect(() => requireLocalDatabaseServer('postgresql:///postgres', { PGHOST: 'localhost' })).not.toThrow();
+    // libpq decodes the key, so an encoded `host` is a host parameter and PGHOST no longer applies.
+    expect(() =>
+      requireLocalDatabaseServer('postgresql:///postgres?%68ost=%2Ftmp', { PGHOST: 'db.example.com' })
+    ).not.toThrow();
   });
 });
