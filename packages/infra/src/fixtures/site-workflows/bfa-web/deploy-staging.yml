@@ -148,7 +148,8 @@ jobs:
           "$TOOLKIT/vercel/node_modules/.bin/vercel" --version | tail -n 1
 
       # Built here, with the stage's settings; Vercel never builds. The project file is written from main's ids and
-      # settings, so `vercel build` needs no `vercel pull`, no link and no token.
+      # settings, so `vercel build` needs no `vercel pull`, no link and no token. The config needs a DATABASE_URL but
+      # the build opens no connection, so it gets the runtime login, never the owner's.
       - name: Build the CMS (Next.js) into .vercel/output
         env:
           ORG_ID: ${{ vars.VERCEL_TEAM_ID }}
@@ -157,7 +158,7 @@ jobs:
           STAGE: staging
           CMS_URL: ${{ steps.up.outputs.cms_url }}
           MARKETING_URL: ${{ steps.up.outputs.site_url }}
-          DATABASE_URL: ${{ steps.up.outputs.database_owner_url }}
+          DATABASE_URL: ${{ steps.up.outputs.database_runtime_url }}
           PAYLOAD_SECRET: ${{ steps.up.outputs.payload_secret }}
           R2_BUCKET: ${{ vars.R2_BUCKET }}
           R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}

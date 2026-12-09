@@ -773,6 +773,10 @@
             "run": "pnpm install --frozen-lockfile"
           },
           {
+            "name": "Install Chromium for the browser tests",
+            "run": "pnpm exec playwright install --with-deps chromium"
+          },
+          {
             "name": "Verify (lint, format, containment, typecheck, tests on Postgres)",
             "run": "pnpm verify"
           },
@@ -1016,7 +1020,7 @@
               "STAGE": "staging",
               "CMS_URL": "${{ steps.up.outputs.cms_url }}",
               "MARKETING_URL": "${{ steps.up.outputs.site_url }}",
-              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "DATABASE_URL": "${{ steps.up.outputs.database_runtime_url }}",
               "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
               "R2_BUCKET": "${{ vars.R2_BUCKET }}",
               "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
@@ -1235,7 +1239,7 @@
               "STAGE": "prod",
               "CMS_URL": "${{ steps.up.outputs.cms_url }}",
               "MARKETING_URL": "${{ steps.up.outputs.site_url }}",
-              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "DATABASE_URL": "${{ steps.up.outputs.database_runtime_url }}",
               "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
               "R2_BUCKET": "${{ vars.R2_BUCKET }}",
               "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",

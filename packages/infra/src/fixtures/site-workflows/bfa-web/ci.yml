@@ -54,6 +54,10 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # The photo converter's test (cms-browser) runs in headless Chromium.
+      - name: Install Chromium for the browser tests
+        run: pnpm exec playwright install --with-deps chromium
+
       - name: Verify (lint, format, containment, typecheck, tests on Postgres)
         run: pnpm verify
 

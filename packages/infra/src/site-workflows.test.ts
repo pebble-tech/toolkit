@@ -16,8 +16,9 @@ import { expandCall } from './workflows.js';
  * - `checkWorkflows` on the stubs, as a site's own test calls it, with the sites' entries module and secret tables.
  * - Compat goldens: `site-workflows.golden.json` is what each site's own copy did (triggers, permissions,
  *   environments, needs, concurrency, every step, and the secrets each job receives), rendered from the copies in
- *   fixtures/site-workflows (base-site and pebbletech-web at origin/main d147930 and 15a4999, bfa-web's checkout at
- *   1ffe6c0). The stub filled in for each site, plus the shared workflow, must render the same.
+ *   fixtures/site-workflows (base-site, bfa-web and pebbletech-web main at 13e726d, 35d7248 and f5b5900, read through
+ *   the GitHub contents API). The stub filled in for each site, plus the shared workflow, must render the same, except
+ *   for the differences `expected` names.
  */
 const ROOT = join(import.meta.dirname, '../../..');
 const SHARED = join(ROOT, '.github/workflows');
@@ -32,10 +33,12 @@ const PIN = '09a18608e88b37fda38038151fda0bcb41254881';
 
 const FILES = ['ci.yml', 'deploy-staging.yml', 'deploy-production.yml', 'preview-production.yml'] as const;
 type File = (typeof FILES)[number];
+/** bfa-web's CMS browser test runs in headless Chromium: its own ci.yml installed it right before verify. */
+const CHROMIUM = 'pnpm exec playwright install --with-deps chromium';
 const SITES = {
-  'base-site': { product: 'basesite', stamp: false },
-  'bfa-web': { product: 'bfa', stamp: false },
-  'pebbletech-web': { product: 'pebbletech', stamp: true },
+  'base-site': { product: 'basesite', stamp: false, verifySetup: '' },
+  'bfa-web': { product: 'bfa', stamp: false, verifySetup: CHROMIUM },
+  'pebbletech-web': { product: 'pebbletech', stamp: true, verifySetup: '' },
 } as const;
 type Site = keyof typeof SITES;
 
@@ -97,10 +100,11 @@ const ENVIRONMENT = [...TABLE, 'SLACK_POSTCARD_WEBHOOK_URL', 'SLACK_POSTCARD_WEB
 
 /** The stub for `file`, filled in for `site` as its caller would be: the pin, the product, the stamp key. */
 function stub(file: File, site: Site, edit = (text: string) => text): string {
-  const { product, stamp } = SITES[site];
+  const { product, stamp, verifySetup } = SITES[site];
   let text = readFileSync(join(STUBS, file), 'utf8').replaceAll('0'.repeat(40), PIN);
   text = text.replace(/^( +product: )basesite$/m, `$1${product}`);
   if (stamp) text = text.replace(/^( +stamp-create-api-key: )false$/m, '$1true');
+  if (verifySetup) text = text.replace(/^( +verify-setup: )''$/m, `$1'${verifySetup}'`);
   return edit(text);
 }
 
@@ -431,17 +435,33 @@ function renderCaller(path: string, shared: string): Rendered {
   return { name: raw.name, on: raw.on, concurrency: raw.concurrency ?? null, 'secrets-inherit': inherit, jobs };
 }
 
+/** The sites' ci.yml used action tags; the shared site-ci.yml pins each by sha, like the rest of this repository. */
+const PINNED: Record<string, string> = {
+  'actions/checkout@v6': 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803',
+  'pnpm/action-setup@v5': 'pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320',
+  'actions/setup-node@v6': 'actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38',
+};
+
 /**
- * bfa-web's checkout (1ffe6c0, a feature branch) predates base-site's fix that builds the CMS with the runtime login,
- * not the owner's: the shared workflow carries the fix, so bfa-web's golden differs in that one value.
+ * The golden with the two named differences written in. CI's action tags become their pinned shas. bfa-web's own
+ * "Install Chromium for the browser tests" step becomes the shared "Site setup before verify" step, at the same place
+ * (after the install, before verify), running the same command from its caller's verify-setup: its browser test still
+ * gets Chromium.
  */
 function expected(site: Site, file: File): Rendered {
   const golden = structuredClone(GOLDEN[`${site}/${file}`]!);
-  if (site === 'bfa-web' && file !== 'ci.yml' && file !== 'preview-production.yml') {
-    const build = (golden.jobs.deploy!.steps as Record<string, any>[]).find(
-      (s) => s.name === 'Build the CMS (Next.js) into .vercel/output'
-    )!;
-    build.env.DATABASE_URL = '${{ steps.up.outputs.database_runtime_url }}';
+  if (file !== 'ci.yml') return golden;
+  for (const job of Object.values(golden.jobs)) {
+    job.steps = (job.steps as Record<string, any>[]).map((step) => {
+      if (step.uses && PINNED[step.uses]) return { ...step, uses: PINNED[step.uses] };
+      if (step.name !== 'Install Chromium for the browser tests') return step;
+      return {
+        name: 'Site setup before verify',
+        if: `'${step.run}' != ''`,
+        env: { VERIFY_SETUP: step.run },
+        run: 'bash -c "$VERIFY_SETUP"',
+      };
+    });
   }
   return golden;
 }
@@ -557,13 +577,13 @@ describe('compat goldens: the stubs and the shared workflows run what each site 
     expect(renderCaller(join(callers, file), shared)).not.toEqual(expected('pebbletech-web', file));
   });
 
-  test("bfa-web's Chromium (or any site setup) before verify runs from a thin caller", () => {
-    const { callers } = tree('bfa-web', {
-      stub: [
-        'ci.yml',
-        (t) => t.replace("verify-setup: ''", "verify-setup: 'pnpm exec playwright install --with-deps chromium'"),
-      ],
-    });
+  test("bfa-web's caller without its verify-setup no longer installs Chromium: the render differs", () => {
+    const { callers } = tree('bfa-web', { stub: ['ci.yml', (t) => t.replace(`'${CHROMIUM}'`, "''")] });
+    expect(renderCaller(join(callers, 'ci.yml'), SHARED)).not.toEqual(expected('bfa-web', 'ci.yml'));
+  });
+
+  test("bfa-web's Chromium runs from its thin caller, after the install and before verify", () => {
+    const { callers } = tree('bfa-web', {});
     const steps = renderCaller(join(callers, 'ci.yml'), SHARED).jobs.verify!.steps as Record<string, any>[];
     const at = steps.findIndex((s) => s.name === 'Site setup before verify');
     expect(steps[at]).toMatchObject({
