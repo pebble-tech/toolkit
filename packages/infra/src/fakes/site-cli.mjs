@@ -178,8 +178,17 @@ if (cli === 'neonctl') {
   } else if (is('item', 'create', 'login')) {
     if (opt('--from-template') !== '-') process.exit(3);
     const item = JSON.parse(stdin);
-    if (knobs.FAKE_PASS_FAIL === '1') process.exit(6);
-    state.pass.items.push({ id: `item-${state.pass.items.length + 1}`, folder_id: opt('--folder-id'), ...item });
+    if (knobs.FAKE_PASS_FAIL === '1') {
+      // A refusal that also prints on stdout, where a real CLI's output can hold a secret: an error must not repeat it.
+      process.stdout.write('SECRET-STDOUT-OF-A-FAILED-PASS-CALL\n');
+      process.exit(6);
+    }
+    state.pass.items.push({
+      id: `item-${state.pass.items.length + 1}`,
+      folder_id: opt('--folder-id'),
+      item_type: 'login',
+      ...item,
+    });
     save();
     out({ id: 'item-new' });
   } else process.exit(2);
@@ -194,7 +203,9 @@ if (cli === 'neonctl') {
       const page =
         knobs.FAKE_GH_ENVS_SHAPE === 'bad'
           ? { total_count: names.length }
-          : { total_count: names.length, environments: names.map((name) => ({ name })) };
+          : knobs.FAKE_GH_ENVS_SHAPE === 'noname'
+            ? { total_count: names.length, environments: [{}] }
+            : { total_count: names.length, environments: names.map((name) => ({ name })) };
       out(args.includes('--slurp') ? [page] : page);
       process.exit(0);
     }
@@ -229,8 +240,17 @@ if (cli === 'neonctl') {
     process.exit(0);
   }
   const env = opt('--env');
-  if (args[0] === 'secret' && args[1] === 'list') out((state.secrets[env] ?? []).map((name) => ({ name })));
-  else if (args[0] === 'secret' && args[1] === 'set') {
+  if (args[0] === 'secret' && args[1] === 'list')
+    out(knobs.FAKE_GH_SECRETS_SHAPE === 'noname' ? [{}] : (state.secrets[env] ?? []).map((name) => ({ name })));
+  else if (args[0] === 'secret' && args[1] === 'delete') {
+    state.secrets[env] = (state.secrets[env] ?? []).filter((name) => name !== args[2]);
+    save();
+  } else if (args[0] === 'secret' && args[1] === 'set') {
+    // FAKE_GH_FAIL_SET: refuse to store this secret, as gh does when GitHub is unreachable.
+    if (knobs.FAKE_GH_FAIL_SET === args[2]) {
+      process.stderr.write(`fake gh: could not set ${args[2]}\n`);
+      process.exit(7);
+    }
     (state.secrets[env] ??= []).push(args[2]);
     save();
   } else if (args[0] === 'variable' && args[1] === 'set') process.exit(0);

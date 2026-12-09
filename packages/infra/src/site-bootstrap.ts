@@ -29,13 +29,30 @@
 // No client repo gets a Cloudflare token.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { assertProduct } from './names.js';
-import { assertOnePage, branchPolicies, passFolderIds, passItems } from './site-shapes.js';
+import { assertCustomHostname, assertProduct } from './names.js';
+import {
+  assertOnePage,
+  branchPolicies,
+  ghEnvironmentNames,
+  ghSecretNames,
+  isLogin,
+  passFolderIds,
+  passItems,
+} from './site-shapes.js';
 
 export interface SiteConfig {
   product: string;
@@ -248,7 +265,7 @@ const BASE_ENV = [
 // Per CLI, beyond the base: the variables its own documentation reads for its login or host.
 const TOOL_ENV: Record<string, readonly string[]> = {
   neonctl: ['NEON_API_KEY'],
-  gh: ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_HOST', 'GH_CONFIG_DIR', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'],
+  gh: ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR'],
   cf: ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_API_KEY', 'CLOUDFLARE_EMAIL'],
   'pass-cli': [],
 };
@@ -260,6 +277,15 @@ export function childEnv(cmd: string, env: NodeJS.ProcessEnv, cloudflareAccountI
   for (const name of names) if (env[name] !== undefined) picked[name] = env[name];
   if (cmd === 'cf') picked.CLOUDFLARE_ACCOUNT_ID = cloudflareAccountId;
   return picked;
+}
+
+// gh talks to github.com only, whatever default host its own config names (GH_HOST is not passed on): `--repo` gets the
+// host, and `gh api` gets `--hostname`.
+function githubOnly(argv: string[]): string[] {
+  const out = argv.map((arg, i) =>
+    argv[i - 1] === '--repo' && !arg.includes('github.com/') ? `github.com/${arg}` : arg
+  );
+  return out[0] === 'api' ? ['api', '--hostname', 'github.com', ...out.slice(1)] : out;
 }
 
 // Every cf child gets CLOUDFLARE_ACCOUNT_ID set to the pinned account: cf takes it first, so no command can pick another
@@ -281,7 +307,7 @@ export function processRunner(
       );
       if (skip) return { status: 0, stdout: '', stderr: '' };
       // cf prints result_info on stderr for list commands; only stdout is parsed, and neither is shown on success.
-      const res = spawnSync(cmd, argv, {
+      const res = spawnSync(cmd, cmd === 'gh' ? githubOnly(argv) : argv, {
         input: opts.input,
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -366,24 +392,15 @@ class Bootstrap {
       this.sh.run('gh', ['api', '--paginate', '--slurp', `repos/${this.config.repo}/environments?per_page=100`]).stdout,
       'gh environments'
     );
-    if (!Array.isArray(pages)) throw new Error('gh environments: expected the pages as a JSON array');
-    // Any other page shape stops the run: read as no environments, it would look like a first run and mint again.
-    return new Set(
-      pages.flatMap((page: { environments?: unknown }) => {
-        if (!Array.isArray(page?.environments)) {
-          throw new Error('gh environments: expected each page to hold an environments list');
-        }
-        return (page.environments as { name: string }[]).map((e) => e.name);
-      })
-    );
+    // Any other shape stops the run: read as no environments, it would look like a first run and mint again.
+    return new Set(ghEnvironmentNames(pages));
   }
 
   // A failed listing stops the run: read as empty, it would overwrite existing credentials.
   private ghSecretNames(env: string): Set<string> {
     const out = this.sh.run('gh', ['secret', 'list', '--env', env, '--repo', this.config.repo, '--json', 'name']);
     const listed = json<unknown>(out.stdout, 'gh secret list');
-    if (!Array.isArray(listed)) throw new Error('gh secret list: expected a JSON array');
-    return new Set((listed as { name: string }[]).map((s) => s.name));
+    return new Set(ghSecretNames(listed));
   }
 
   private setSecret(env: string, name: string, value: string) {
@@ -484,7 +501,7 @@ class Bootstrap {
       if (primary.name === 'staging') {
         throw new Error(
           "the Neon project's default branch is called staging: bootstrap will not rename it to production, since a " +
-            'staging login already stored for it would then reach production. Nothing was written; fix the branches by hand'
+            'staging login already stored for it would then reach production. Nothing was renamed; fix the branches by hand'
         );
       }
       this.sh.run('neonctl', ['branches', 'rename', primary.id, 'production', ...project], { mutates: true });
@@ -693,7 +710,9 @@ class Bootstrap {
   // An account API token limited to one bucket. R2's S3 credentials are derived from it: the access key id is the
   // token's id, the secret is the SHA-256 hex of the token's value (developers.cloudflare.com/r2/api/tokens/).
   r2Key(stage: Stage, bucket: string, accountId: string, existing: Set<string>) {
-    if (existing.has('R2_ACCESS_KEY_ID') && existing.has('R2_SECRET_ACCESS_KEY')) return;
+    const hasId = existing.has('R2_ACCESS_KEY_ID');
+    const hasSecret = existing.has('R2_SECRET_ACCESS_KEY');
+    if (hasId && hasSecret) return;
     const policies = this.file(`policy-${bucket}.json`, [
       {
         effect: 'allow',
@@ -709,6 +728,10 @@ class Bootstrap {
     if (this.sh.dryRun) return;
     const token = json<{ id?: string; value?: string }>(out.stdout, 'cf accounts tokens create');
     if (!token.id || !token.value) throw new Error('cf accounts tokens create printed no id or value');
+    // One half left by an interrupted run is cleared first: the new id beside the old secret, were the second write to
+    // fail, would look like a whole pair to the next run. With a half cleared, a failure leaves one name, which repairs.
+    if (hasId) this.gh(['secret', 'delete', 'R2_ACCESS_KEY_ID', '--env', stage.github]);
+    if (hasSecret) this.gh(['secret', 'delete', 'R2_SECRET_ACCESS_KEY', '--env', stage.github]);
     this.setSecret(stage.github, 'R2_ACCESS_KEY_ID', token.id);
     this.setSecret(stage.github, 'R2_SECRET_ACCESS_KEY', createHash('sha256').update(token.value).digest('hex'));
   }
@@ -778,12 +801,14 @@ class Bootstrap {
     // pass-cli 2.7.0 prints {folders, items} (captured on the Mac) and has no folder filter here, so the vault's items are
     // listed and matched by title and folder. The output can hold passwords: site-shapes.ts reads two keys and never echoes a value.
     const listed = this.pass(['item', 'list', '--output', 'json'], { mutates: false });
-    const sameTitle = passItems(json<unknown>(listed.stdout, 'pass-cli item list')).filter((i) => i.title === title);
+    const sameTitle = passItems(json<unknown>(listed.stdout, 'pass-cli item list')).filter(
+      (i) => i.title === title && isLogin(i)
+    );
     // An item of that title whose folder cannot be read might be this stage's login: minting would make a second one.
     if (sameTitle.some((i) => i.folderId === undefined)) {
       throw new Error(
         `pass-cli item list: "${title}" is listed with no folder id, so bootstrap cannot tell whether it is in the ` +
-          "site's folder. Nothing was written: move or delete that item, or check the output shape."
+          "site's folder. No login was minted for this stage: move or delete that item, or check the output shape."
       );
     }
     const inPass = sameTitle.some((i) => i.folderId === folderId);
@@ -863,6 +888,15 @@ class Bootstrap {
   }
 }
 
+// Every production hostname goes through the check the deploy makes (Stage.assertCustomHostname), before any write: a
+// name outside that contract (another product's stage hostname, a hyphenated label) never gets a record here.
+export function assertProductionDomains(config: SiteConfig): void {
+  if (!Array.isArray(config.productionSiteDomains)) throw new Error('site.json productionSiteDomains is not a list');
+  for (const domain of config.productionSiteDomains) {
+    assertCustomHostname(domain.hostname, domain.zoneName);
+  }
+}
+
 export function bootstrap(config: SiteConfig, sh: Runner, log: (line: string) => void, passInputs: PassInputs = {}) {
   // Refused rather than ignored, so a stamp that still carries it learns where the value went.
   if ('passFolderId' in config) {
@@ -876,7 +910,9 @@ export function bootstrap(config: SiteConfig, sh: Runner, log: (line: string) =>
     assertBootstrapHostname(names.media, config, stage);
   }
   if (!Array.isArray(config.productionSiteDomains)) throw new Error('site.json productionSiteDomains is not a list');
-  new Bootstrap(normalizeHosts(config), sh, log, passInputs).run();
+  const site = normalizeHosts(config);
+  assertProductionDomains(site);
+  new Bootstrap(site, sh, log, passInputs).run();
 }
 
 // --- `admin.ts domains`: Vercel's TXT challenges for the site's hostnames, after a deploy ------------------------------
@@ -905,6 +941,7 @@ export interface DomainsOptions {
 export async function domains(config: SiteConfig, sh: Runner, log: (line: string) => void, options: DomainsOptions) {
   assertProduct(config.product);
   config = normalizeHosts(config);
+  assertProductionDomains(config);
   const token = options.token;
   if (!token) {
     throw new Error('domains needs the Vercel team token in VERCEL_TOKEN (piped in for this run; it is never stored)');
@@ -912,7 +949,7 @@ export async function domains(config: SiteConfig, sh: Runner, log: (line: string
   const api = (options.apiUrl ?? 'https://api.vercel.com').replace(/\/+$/, '');
   // The token goes only to Vercel, or to a local stand-in in the tests: never to another host.
   if (api !== 'https://api.vercel.com' && !/^http:\/\/127\.0\.0\.1:\d+$/.test(api)) {
-    throw new Error('VERCEL_API_URL may only be https://api.vercel.com (or a local test server)');
+    throw new Error('the Vercel API origin may only be https://api.vercel.com (or a local test server)');
   }
   const apex = config.apex;
   const teamId = sh.run('gh', ['variable', 'get', 'VERCEL_TEAM_ID', '--repo', config.repo]).stdout.trim();
@@ -1041,6 +1078,15 @@ export function findSiteConfig(cwd: string): string | undefined {
   }
 }
 
+/**
+ * Only the tests' own driver (src/fakes/site-driver.mjs, not shipped) sets these: the CLI itself reads no environment
+ * variable for either, so `VERCEL_TOKEN` can go only to api.vercel.com.
+ */
+export interface SiteTestOptions {
+  vercelApiUrl?: string;
+  lockDir?: string;
+}
+
 export interface SiteIo {
   env: Readonly<Record<string, string | undefined>>;
   cwd: string;
@@ -1050,15 +1096,22 @@ export interface SiteIo {
 
 /**
  * One real bootstrap run per repository on this machine. A run that mints an R2 token and then stores its two halves in
- * two calls must not overlap another that found the same secrets missing: each would store half of a different token, and
- * a rerun, seeing both names, would trust the pair. The lock is an exclusive-create file; a run that crashed leaves it,
- * and the error says to delete it once no other run is going. It does not cover a second machine.
+ * two calls must not overlap another that found the same secrets missing: each would store half of a different token.
+ * The lock is an exclusive-create file in a fixed per-user directory (the home directory in the account database, not
+ * `TMPDIR` or `HOME`, which differ between shells), named from the repository with a hash, so two shells reach the same
+ * file. A run that crashed leaves it, and the error says to delete it once no other run is going. It does not cover a
+ * second machine.
  */
-export function lockPath(repo: string, tmp: string): string {
-  return path.join(tmp, `pebble-site-bootstrap-${repo.replace(/[^A-Za-z0-9]+/g, '-')}.lock`);
+export function lockPath(repo: string, dir: string): string {
+  const slug = repo.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  const hash = createHash('sha256').update(repo.toLowerCase()).digest('hex').slice(0, 12);
+  return path.join(dir, `site-bootstrap-${slug}-${hash}.lock`);
 }
 
+const defaultLockDir = () => path.join(userInfo().homedir, '.pebble-infra', 'locks');
+
 function acquireLock(file: string, repo: string): () => void {
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   let fd: number;
   try {
     fd = openSync(file, 'wx', 0o600);
@@ -1070,11 +1123,18 @@ function acquireLock(file: string, repo: string): () => void {
     );
   }
   closeSync(fd);
-  return () => unlinkSync(file);
+  // Never throws: this runs in a `finally`, where a failure here must not hide the run's own error.
+  return () => {
+    try {
+      unlinkSync(file);
+    } catch (error) {
+      process.stderr.write(`could not remove the lock file ${file} (${(error as Error).message}); delete it by hand\n`);
+    }
+  };
 }
 
 /** `pebble-infra site ...`: resolves to the process exit code (2 for a usage error). */
-export async function siteMain(argv: string[], io: SiteIo): Promise<number> {
+export async function siteMain(argv: string[], io: SiteIo, test: SiteTestOptions = {}): Promise<number> {
   let parsed;
   try {
     parsed = parseArgs({
@@ -1114,12 +1174,14 @@ export async function siteMain(argv: string[], io: SiteIo): Promise<number> {
     const token = io.env.VERCEL_TOKEN ?? '';
     if (command === 'domains') {
       const sh = processRunner(dryRun, log, config.cloudflareAccountId, io.env);
-      await domains(config, sh, log, { token, apiUrl: io.env.VERCEL_API_URL });
+      await domains(config, sh, log, { token, apiUrl: test.vercelApiUrl });
       return 0;
     }
     const sh = processRunner(dryRun, log, config.cloudflareAccountId, io.env);
     // A dry run mints and stores nothing, so it needs no lock.
-    const release = dryRun ? () => {} : acquireLock(lockPath(config.repo, tmpdir()), config.repo);
+    const release = dryRun
+      ? () => {}
+      : acquireLock(lockPath(config.repo, test.lockDir ?? defaultLockDir()), config.repo);
     try {
       bootstrap(config, sh, log, {
         vault: io.env.PASS_VAULT_NAME?.trim() || undefined,

@@ -2,7 +2,15 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import { assertOnePage, branchPolicies, passFolderIds, passItems } from './site-shapes.js';
+import {
+  assertOnePage,
+  branchPolicies,
+  ghEnvironmentNames,
+  ghSecretNames,
+  isLogin,
+  passFolderIds,
+  passItems,
+} from './site-shapes.js';
 
 const fixture = (name: string): unknown =>
   JSON.parse(readFileSync(path.join(import.meta.dirname, 'fixtures', name), 'utf8'));
@@ -26,8 +34,8 @@ const captured = () =>
 describe('pass-cli item list (the captured fixture of 2.7.0 output)', () => {
   it('reads each item title and folder from the captured fixture', () => {
     expect(passItems(captured())).toEqual([
-      { title: 'REDACTED', folderId: 'REDACTED' },
-      { title: 'REDACTED', folderId: 'REDACTED' },
+      { title: 'REDACTED', itemType: 'REDACTED', folderId: 'REDACTED' },
+      { title: 'REDACTED', itemType: 'REDACTED', folderId: 'REDACTED' },
     ]);
   });
 
@@ -37,8 +45,8 @@ describe('pass-cli item list (the captured fixture of 2.7.0 output)', () => {
     list.items[0]!.folder_id = 'fold-pw';
     list.items[1]!.folder_id = null;
     expect(passItems(list)).toEqual([
-      { title: 'CMS Pebbletech Staging Admin', folderId: 'fold-pw' },
-      { title: 'REDACTED', folderId: undefined },
+      { title: 'CMS Pebbletech Staging Admin', itemType: 'REDACTED', folderId: 'fold-pw' },
+      { title: 'REDACTED', itemType: 'REDACTED', folderId: undefined },
     ]);
   });
 
@@ -140,10 +148,15 @@ describe('cf list paging (result_info on stderr, as captured on the Mac)', () =>
     expect(message(() => assertOnePage('cf x list', stderr))).toBe('');
   });
 
+  it('says only that the list is incomplete, never that nothing was written (earlier writes remain)', () => {
+    const text = message(() => assertOnePage('cf x list', 'result_info: {"total_pages":3}\n'));
+    expect(text).not.toMatch(/nothing was written/i);
+  });
+
   it('refuses a list of 46 pages, naming only the number', () => {
     const stderr = 'result_info: {"page":1,"per_page":2,"count":2,"total_count":91,"total_pages":46}\n';
     expect(message(() => assertOnePage('cf x list', stderr))).toBe(
-      'cf x list: the list has 46 pages and bootstrap reads one; it stops rather than treat the rest as missing. Nothing was written'
+      'cf x list: the list has 46 pages and bootstrap reads one; it stops rather than treat the rest as missing'
     );
   });
 
@@ -158,4 +171,63 @@ describe('cf list paging (result_info on stderr, as captured on the Mac)', () =>
       'cf x list: cf printed no `result_info: {...}` line'
     );
   });
+});
+
+describe('gh environment and secret lists', () => {
+  it('reads every name, and an empty secret list as no secrets', () => {
+    expect(
+      ghEnvironmentNames([{ environments: [{ name: 'staging' }] }, { environments: [{ name: 'production' }] }])
+    ).toEqual(['staging', 'production']);
+    expect(ghSecretNames([])).toEqual([]);
+    expect(ghSecretNames([{ name: 'PG_ADMIN_URL' }])).toEqual(['PG_ADMIN_URL']);
+  });
+
+  it.each([
+    [
+      'an environment without a name',
+      () => ghEnvironmentNames([{ environments: [{}] }]),
+      /page 0, environment 0 has no string "name"/,
+    ],
+    [
+      'an environment name that is empty',
+      () => ghEnvironmentNames([{ environments: [{ name: '' }] }]),
+      /has no string "name"/,
+    ],
+    [
+      'a page without environments',
+      () => ghEnvironmentNames([{ total_count: 0 }]),
+      /each page to hold an environments list/,
+    ],
+    [
+      'environment pages that are not an array',
+      () => ghEnvironmentNames({ environments: [] }),
+      /expected the pages as a JSON array/,
+    ],
+    ['a secret without a name', () => ghSecretNames([{ name: 'A' }, {}]), /entry 1 has no string "name"/],
+    ['a secret that is a string', () => ghSecretNames([SECRET]), /entry 0 has no string "name"/],
+    [
+      'a secret list that is an object',
+      () => ghSecretNames({ name: SECRET }),
+      /expected a JSON array, found an object/,
+    ],
+  ])('throws on %s, and never echoes a value', (_, read, expected) => {
+    const text = message(read);
+    expect(text).toMatch(expected);
+    expect(text).not.toContain(SECRET);
+  });
+});
+
+describe('which pass-cli items count as the login', () => {
+  const item = (itemType: string | undefined) => ({ title: 't', folderId: 'f', itemType });
+
+  it.each([['login'], ['Login'], [undefined], ['something-new']])('counts item_type %s', (type) => {
+    expect(isLogin(item(type))).toBe(true);
+  });
+
+  it.each([['note'], ['Note'], ['alias'], ['credit_card'], ['CreditCard'], ['identity']])(
+    'does not count item_type %s',
+    (type) => {
+      expect(isLogin(item(type))).toBe(false);
+    }
+  );
 });

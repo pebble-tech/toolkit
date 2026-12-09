@@ -1,6 +1,6 @@
 // Stack and product naming with no Pulumi SDK import, so the `pebble-infra` CLI shares it with `Stage` without
 // loading the engine.
-import { StageError } from './errors.js';
+import { NamespaceError, StageError } from './errors.js';
 import type { StageEnv, StageKind } from './stage.js';
 
 /** One DNS label. A hyphen would let `*-<product>.*` match another product that ends in `-<product>`. */
@@ -48,4 +48,47 @@ export function databaseName(product: string, stack: string): string {
   if (kind === 'shared') throw new StageError('the shared stack has no database');
   const suffix = kind === 'prod' ? 'prd' : kind === 'staging' ? 'stg' : `pr_${pr}`;
   return `${product.replaceAll('-', '_')}_${suffix}`;
+}
+
+/**
+ * The zones Pebble's stage hostnames (`<kind>-<product>[-<suffix>].<zone>`) live in. A custom hostname's zone may be
+ * one of them, or a client's zone, but never a name inside one.
+ */
+export const STAGE_ZONES: readonly string[] = ['pebbletech.my'];
+
+/** Two or more lowercase DNS labels, no trailing dot: `pebbletech.my`, `new.pebbletech.my`. */
+const FQDN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * Throws unless `hostname` may be one of a product's custom or apex hostnames: a lowercase FQDN that is `zoneName` or
+ * inside it, with no hyphen in any label below the zone (`NamespaceError`), and `zoneName` not a name inside one of
+ * `stageZones`. `Stage.assertCustomHostname` (prod only) and `pebble-infra site bootstrap` both call it.
+ */
+export function assertCustomHostname(
+  hostname: string,
+  zoneName: string,
+  stageZones: readonly string[] = STAGE_ZONES
+): void {
+  if (!FQDN.test(zoneName) || zoneName.length > 253) {
+    throw new NamespaceError(`zone "${zoneName}" is not a lowercase domain name such as pebbletech.my`);
+  }
+  if (!FQDN.test(hostname) || hostname.length > 253) {
+    throw new NamespaceError(`hostname "${hostname}" is not a lowercase domain name`);
+  }
+  if (hostname !== zoneName && !hostname.endsWith(`.${zoneName}`)) {
+    throw new NamespaceError(`hostname "${hostname}" is not in the zone ${zoneName}`);
+  }
+  const stageZone = stageZones.find((zone) => zoneName.endsWith(`.${zone}`));
+  if (stageZone) {
+    throw new NamespaceError(
+      `zone "${zoneName}" is a name inside the stage zone ${stageZone}: name ${stageZone} as the zone of "${hostname}"`
+    );
+  }
+  const below = hostname === zoneName ? [] : hostname.slice(0, -zoneName.length - 1).split('.');
+  if (below.some((label) => label.includes('-'))) {
+    throw new NamespaceError(
+      `hostname "${hostname}" is shaped like a stage hostname (<kind>-<product>[-<suffix>].<apex>): ` +
+        'a custom hostname has no hyphen below its zone'
+    );
+  }
 }

@@ -960,8 +960,10 @@ strings is refused without repeating it, and no child process (Pulumi, `aws`, th
 ## Bootstrap a client site
 
 `pebble-infra site bootstrap` is the one-time setup of a client site, by hand, from a Mac that is already signed in to
-`neonctl`, `cf` (Cloudflare's CLI, 1.0.0-beta.32 or later), `gh` and `pass-cli`. It holds no token: each CLI uses its
-own login. Run it from the site's repository, from the site's own `node_modules`:
+`neonctl`, `cf` (Cloudflare's CLI, 1.0.0-beta.32 or later), `gh` and `pass-cli`. `site bootstrap` holds no token: each CLI
+uses its own login. Only `site domains` takes a token, `VERCEL_TOKEN`, for Vercel's API. Before the first run, the zone
+must already have a cache-settings entrypoint ruleset (the phase `http_request_cache_settings`): make one cache rule in the
+Cloudflare dashboard first, or bootstrap stops at its reads, before any write. Run it from the site's repository, from the site's own `node_modules`:
 
 ```sh
 pnpm exec pebble-infra site bootstrap --dry-run
@@ -971,23 +973,28 @@ PASS_VAULT_NAME="<vault>" PASS_FOLDER_ID="<folder id>" pnpm exec pebble-infra si
 | Command | Does |
 |---|---|
 | `site bootstrap [--dry-run] [--config <site.json>]` | per stage (staging, production): the Neon branch, the R2 bucket with its CORS and media domain, the site's and the CMS's CNAMEs to Vercel, a bucket-scoped R2 key, the GitHub environment (deployments from `main` only, production also from dated release tags) with its secrets and variables, and the first admin's login in Proton Pass and GitHub. Also the marketing site's two deploy environments, and one rule in the zone's cache-settings ruleset so the media hosts do not cache a 404, 403 or 410 |
-| `site domains [--dry-run] [--config <site.json>]` | after a deploy: creates Vercel's TXT challenge for each hostname of the site that is in the apex's zone and asks Vercel to verify it; prints the record for a hostname in a client's zone. Needs `VERCEL_TOKEN` (the team token, piped in for the run) |
+| `site domains [--dry-run] [--config <site.json>]` | after a deploy: creates Vercel's TXT challenge for each hostname of the site that is in the apex's zone and asks Vercel to verify it; prints the record for a hostname in a client's zone. Needs `VERCEL_TOKEN` (the team token, piped in for the run) and the repository **variable** `VERCEL_TEAM_ID` (`team_...`; an Actions secret of that name is not read) |
 
 - **`site.json`**: read from `--config <path>`, else `infra/bootstrap/site.json` in the working directory or the nearest
   parent directory that has one. It holds the product, apex, repository, Neon organisation and region, the
   `cloudflareAccountId` every `cf` call is pinned to (`CLOUDFLARE_ACCOUNT_ID` is set for each `cf` child, and a different
   value already in the environment stops the run), the first admin's email, Cloudflare's R2 write permission group id
   and `productionSiteDomains`. Nothing in it is secret.
-- **Each step checks, then creates.** A second run changes nothing. A record it did not make is never overwritten: it
-  stops and says so.
+- **Each step checks, then creates.** A second run does not create a second Neon project, branch, bucket, domain, record,
+  key or login. It does re-apply, every run: each GitHub environment's deployment-branch setting and policies, each
+  bucket's CORS rules, and the GitHub variables (`R2_BUCKET`, `R2_ACCOUNT_ID`, `MEDIA_BASE_URL`, `NEON_PROJECT_ID`,
+  `FIRST_ADMIN_EMAIL`); secrets already in GitHub are not set again. A record it did not make is never overwritten: it
+  stops and says so. A run that stops partway leaves what it already wrote; run it again after fixing the cause.
 - **Secrets** go from one CLI's stdout to `gh secret set`'s stdin, or to `pass-cli` as a JSON template on stdin. They
   are never an argument and never printed; the log shows the commands, with `< (value)` where stdin carries one.
   `VERCEL_TOKEN` is read once and sent only to `api.vercel.com` in an `Authorization` header. Each child CLI is started
   with an allow list of variables, not the caller's environment minus some names: `PATH`, `HOME`, `USER`, `LANG`, `TMPDIR`,
   `XDG_*`, proxy and CA variables, plus the token variable that CLI itself documents (`GH_TOKEN` and friends for `gh`,
   `NEON_API_KEY` for `neonctl`, `CLOUDFLARE_API_TOKEN` for `cf`) and, for `cf`, the pinned `CLOUDFLARE_ACCOUNT_ID`. Nothing
-  else (`PEBBLE_INFRA_VALUES`, an AWS key, any name) reaches a child. A real run also holds a lock file per repository,
-  and it refuses to rename a Neon default branch called `staging`.
+  else (`PEBBLE_INFRA_VALUES`, an AWS key, any name) reaches a child. `gh` is also kept to github.com (`GH_HOST` is not passed on). A real run holds a lock file per repository in
+  `~/.pebble-infra/locks` (the home directory in the account database), so two runs on one machine cannot store halves of
+  different R2 keys; it does not cover a second machine. A Neon default branch called `staging` is never renamed. The
+  `VERCEL_TOKEN` goes only to `api.vercel.com`; no environment variable changes that origin.
 - **The first admin's login** needs `PASS_VAULT_NAME` and `PASS_FOLDER_ID` (the id of the site's folder in that vault,
   which `pass-cli folder list --output json --vault-name "<vault>"` lists), only when a stage still has no
   `FIRST_ADMIN_PASSWORD` in GitHub. Both are checked before anything is written. Bootstrap never makes a folder.

@@ -41,6 +41,8 @@ export function passFolderIds(value: unknown): string[] {
 
 export interface PassItem {
   title: string;
+  /** `item_type` as the output gives it; undefined when it has none. */
+  itemType: string | undefined;
   /** Undefined for an item the output puts in no folder (the vault's root). */
   folderId: string | undefined;
 }
@@ -59,8 +61,17 @@ export function passItems(value: unknown): PassItem[] {
   return list.map((item: unknown, index) => {
     const title = isObject(item) ? stringAt(item, 'title') : undefined;
     if (!isObject(item) || title === undefined) throw new Error(`${what}: item ${index} has no string "title"`);
-    return { title, folderId: stringAt(item, 'folder_id') };
+    return { title, itemType: stringAt(item, 'item_type'), folderId: stringAt(item, 'folder_id') };
   });
+}
+
+// Item types that are not logins (notes, aliases, cards ...). The capture's `item_type` values are redacted, so a login's own
+// is not confirmed: an item is a login unless its type is one of these, which errs toward "found" (stop) not "mint again".
+const NOT_LOGIN = new Set(['note', 'alias', 'creditcard', 'identity', 'sshkey', 'wifi', 'custom']);
+
+/** True unless the item is a note, alias, card or another type that is not a login. */
+export function isLogin(item: PassItem): boolean {
+  return item.itemType === undefined || !NOT_LOGIN.has(item.itemType.toLowerCase().replace(/[\s_-]/g, ''));
 }
 
 export interface BranchPolicy {
@@ -110,13 +121,38 @@ export function assertOnePage(what: string, stderr: string): void {
   if (typeof pages !== 'number') {
     throw new Error(
       `${what}: cf printed no \`result_info: {...}\` line with a numeric total_pages on stderr, so bootstrap cannot tell ` +
-        'whether the list is complete. Nothing was written'
+        'whether the list is complete'
     );
   }
   if (pages > 1) {
     throw new Error(
-      `${what}: the list has ${pages} pages and bootstrap reads one; it stops rather than treat the rest as missing. ` +
-        'Nothing was written'
+      `${what}: the list has ${pages} pages and bootstrap reads one; it stops rather than treat the rest as missing`
     );
   }
+}
+
+/** `gh api --paginate --slurp .../environments`: an array of pages, each `{ environments: [{ name, ... }] }`. */
+export function ghEnvironmentNames(pages: unknown): string[] {
+  const what = 'gh environments';
+  if (!Array.isArray(pages)) throw new Error(`${what}: expected the pages as a JSON array, found ${kind(pages)}`);
+  return pages.flatMap((page: unknown, pageIndex) => {
+    const list = isObject(page) ? page.environments : undefined;
+    if (!Array.isArray(list)) throw new Error(`${what}: expected each page to hold an environments list`);
+    return list.map((env: unknown, index) => {
+      const name = isObject(env) ? stringAt(env, 'name') : undefined;
+      if (name === undefined) throw new Error(`${what}: page ${pageIndex}, environment ${index} has no string "name"`);
+      return name;
+    });
+  });
+}
+
+/** `gh secret list --json name`: an array of `{ name }`; `[]` is a list of no secrets. */
+export function ghSecretNames(list: unknown): string[] {
+  const what = 'gh secret list';
+  if (!Array.isArray(list)) throw new Error(`${what}: expected a JSON array, found ${kind(list)}`);
+  return list.map((entry: unknown, index) => {
+    const name = isObject(entry) ? stringAt(entry, 'name') : undefined;
+    if (name === undefined) throw new Error(`${what}: entry ${index} has no string "name"`);
+    return name;
+  });
 }

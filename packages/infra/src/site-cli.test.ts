@@ -86,6 +86,12 @@ function harness(
   mkdirSync(fakeBin);
   for (const cli of ['neonctl', 'cf', 'gh', ...(opts.passCli === false ? [] : ['pass-cli'])])
     symlinkSync(path.join(FAKES, 'site-cli.mjs'), path.join(fakeBin, cli));
+  // PATH is this directory alone, so no neonctl, cf, gh or pass-cli installed on this machine can be found: the node the
+  // fakes' shebang asks for, and the shell the bootstrap probes pass-cli with, are linked in.
+  symlinkSync(process.execPath, path.join(fakeBin, 'node'));
+  symlinkSync('/bin/sh', path.join(fakeBin, 'sh'));
+  const lockDir = path.join(dir, 'locks');
+  mkdirSync(lockDir);
   const state = path.join(dir, 'state.json');
   const log = path.join(dir, 'calls.jsonl');
   const config = path.join(dir, 'site.json');
@@ -106,29 +112,50 @@ function harness(
   );
   writeFileSync(log, '');
   writeFileSync(config, JSON.stringify({ ...CONFIG, ...opts.config }));
-  const runCommand = (command: 'bootstrap' | 'domains', env: Record<string, string>, ...extra: string[]) => {
+  // `entry` is how node is started: the tests' driver (which gives siteMain the two test-only inputs) or the bin itself.
+  const spawnSite = (
+    entry: string[],
+    command: 'bootstrap' | 'domains',
+    env: Record<string, string>,
+    ...extra: string[]
+  ) => {
     // The fakes' knobs (FAKE_*) go in a file beside them: the command gives its children an allow-listed environment.
     const all = { ...opts.env, ...env };
     writeFileSync(
       path.join(dir, 'knobs.json'),
       JSON.stringify(Object.fromEntries(Object.entries(all).filter(([k]) => k.startsWith('FAKE_'))))
     );
-    return spawnSync(process.execPath, [bin, 'site', command, '--config', config, ...extra], {
+    // The driver gets the Vercel origin as a test input; the bin gets VERCEL_API_URL as a user's shell would have it.
+    const viaDriver = entry.some((part) => part.endsWith('site-driver.mjs'));
+    const { VERCEL_API_URL: apiUrl, ...withoutApi } = all;
+    const rest = viaDriver ? withoutApi : all;
+    return spawnSync(process.execPath, [...entry, command, '--config', config, ...extra], {
       encoding: 'utf8',
       cwd: dir,
       env: {
         ...Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'CLOUDFLARE_ACCOUNT_ID')),
         // Only the fakes, node and the system shell: a real neonctl, cf, gh or pass-cli on this machine is never reached.
-        PATH: `${fakeBin}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
-        // The run's lock file and scratch files go here, so no two tests share a lock.
+        PATH: fakeBin,
+        // Scratch files go here. The lock directory is separate and fixed per test, whatever TMPDIR says.
         TMPDIR: dir,
+        TEST_LOCK_DIR: lockDir,
+        ...(!viaDriver || apiUrl === undefined ? {} : { TEST_VERCEL_API_URL: apiUrl }),
         // The run-time Proton Pass inputs; a test that needs them absent sets them to ''.
         PASS_VAULT_NAME: 'Test Vault',
         PASS_FOLDER_ID: 'fold-pw',
-        ...Object.fromEntries(Object.entries(all).filter(([k]) => !k.startsWith('FAKE_'))),
+        ...Object.fromEntries(Object.entries(rest).filter(([k]) => !k.startsWith('FAKE_'))),
       },
     });
   };
+  const runCommand = (command: 'bootstrap' | 'domains', env: Record<string, string>, ...extra: string[]) =>
+    spawnSite([path.join(FAKES, 'site-driver.mjs'), built], command, env, ...extra);
+  // The compiled bin itself, with any node arguments (a preload) before it.
+  const runBin = (
+    command: 'bootstrap' | 'domains',
+    env: Record<string, string>,
+    nodeArgs: string[] = [],
+    ...extra: string[]
+  ) => spawnSite([...nodeArgs, bin, 'site'], command, env, ...extra);
   const run = (...extra: string[]) => runCommand('bootstrap', {}, ...extra);
   const runWith = (env: Record<string, string>, ...extra: string[]) => runCommand('bootstrap', env, ...extra);
   const calls = () =>
@@ -139,7 +166,7 @@ function harness(
         (l) => JSON.parse(l) as { cli: string; args: string[]; stdin: string; cfAccount?: string; envNames: string[] }
       );
   const stateNow = () => readFileSync(state, 'utf8');
-  return { run, runWith, runCommand, calls, log, stateNow, dir, state, config };
+  return { run, runWith, runCommand, runBin, calls, log, stateNow, dir, state, config, lockDir };
 }
 
 // A call that changes something: Neon, GitHub (a set, or an API call with -X), Cloudflare, or a Proton Pass item.
@@ -570,13 +597,22 @@ describe.concurrent('the media hosts cache rule', () => {
   it('the fake cf refuses the old names (phases get, rules edit) and the whole-ruleset PUT, so a regression fails', () => {
     const h = harness();
     const cf = path.join(h.dir, 'bin', 'cf');
-    for (const argv of [
-      ['rulesets', 'phases', 'get', 'http_request_cache_settings', '-z', 'zone-1'],
-      ['rulesets', 'rules', 'edit', 'rs-1', 'rule-1', '-z', 'zone-1', '--body', '{}'],
-      ['rulesets', 'entrypoint', 'update', 'http_request_cache_settings', '-z', 'zone-1'],
-    ]) {
+    // Each refusal is the fake's own, by exit code and message, so a fake that cannot even start does not count as one.
+    for (const [argv, status, message] of [
+      [
+        ['rulesets', 'phases', 'get', 'http_request_cache_settings', '-z', 'zone-1'],
+        1,
+        'unknown command: cf rulesets phases get',
+      ],
+      [
+        ['rulesets', 'rules', 'edit', 'rs-1', 'rule-1', '-z', 'zone-1', '--body', '{}'],
+        1,
+        'unknown command: cf rulesets rules edit',
+      ],
+      [['rulesets', 'entrypoint', 'update', 'http_request_cache_settings', '-z', 'zone-1'], 9, 'must never be called'],
+    ] as const) {
       const res = spawnSync(process.execPath, [cf, ...argv], { encoding: 'utf8' });
-      expect([argv.join(' '), res.status === 0]).toEqual([argv.join(' '), false]);
+      expect([argv.join(' '), res.status, res.stderr.includes(message)]).toEqual([argv.join(' '), status, true]);
     }
   });
 });
@@ -721,8 +757,18 @@ describe.concurrent('the first admin password in Proton Pass', () => {
 
   it('writes no GitHub secret when Proton Pass refuses the item', () => {
     const h = harness({ env: { FAKE_PASS_FAIL: '1' } });
-    expect(h.run().status).not.toBe(0);
+    const res = h.run();
+    expect(res.status).not.toBe(0);
     expect(secretSets(h.calls(), 'FIRST_ADMIN_PASSWORD')).toEqual([]);
+    // A failed child call reports the exit code and stderr, never its stdout or the stdin it was given: the minted password
+    // went to pass-cli on stdin, and the fake prints a secret on stdout as it refuses.
+    const minted = h.calls().find((c) => c.cli === 'pass-cli' && c.args[1] === 'create')!;
+    const { password } = JSON.parse(minted.stdin) as { password: string };
+    expect(res.stderr).toContain('pass-cli item create login failed (exit 6)');
+    for (const printed of [res.stdout, res.stderr]) {
+      expect(printed).not.toContain(password);
+      expect(printed).not.toContain('SECRET-STDOUT-OF-A-FAILED-PASS-CALL');
+    }
   });
 
   it('skips a stage whose item and secret exist, and mints nothing on a rerun', () => {
@@ -895,7 +941,7 @@ describe.concurrent('finding site.json', () => {
       encoding: 'utf8',
       cwd,
       env: {
-        PATH: `${path.join(h.dir, 'bin')}:${path.dirname(process.execPath)}:/usr/bin:/bin`,
+        PATH: path.join(h.dir, 'bin'),
         PASS_VAULT_NAME: 'Test Vault',
         PASS_FOLDER_ID: 'fold-pw',
       },
@@ -965,16 +1011,26 @@ describe.concurrent('a review round: output size, overlapping runs, paged lists'
 
   it('refuses to run while another bootstrap holds the lock for the repository, writing nothing', () => {
     const h = harness();
-    writeFileSync(lockPath(CONFIG.repo, h.dir), '');
+    writeFileSync(lockPath(CONFIG.repo, h.lockDir), '');
     const res = h.run();
     expect(res.status).toBe(1);
     expect(res.stderr).toContain(`another bootstrap run for ${CONFIG.repo} holds`);
     expect(h.calls()).toEqual([]);
   });
 
+  it('holds the same lock whatever TMPDIR a shell has', () => {
+    const h = harness();
+    writeFileSync(lockPath(CONFIG.repo, h.lockDir), '');
+    const elsewhere = mkdtempSync(path.join(tmpdir(), 'bootstrap-other-tmp-'));
+    const res = h.runWith({ TMPDIR: elsewhere });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('another bootstrap run');
+    expect(h.calls()).toEqual([]);
+  });
+
   it('takes no lock for a dry run, and frees the lock after a run that succeeds or stops', () => {
     const h = harness();
-    const lock = lockPath(CONFIG.repo, h.dir);
+    const lock = lockPath(CONFIG.repo, h.lockDir);
     writeFileSync(lock, '');
     expect(h.run('--dry-run').status).toBe(0);
     rmSync(lock);
@@ -1100,6 +1156,107 @@ describe.concurrent('a seventh review round: product id, disabled media domain, 
     const updates = h.calls().filter((c) => c.cli === 'cf' && c.args.slice(0, 3).join(' ') === 'rulesets rules update');
     expect(updates).toHaveLength(1);
     expect(JSON.parse(updates[0]!.args[updates[0]!.args.indexOf('--body') + 1]!)).toEqual(RULE);
+  });
+});
+
+describe.concurrent('the review round on secrets, gh output, hostnames and the Vercel origin', () => {
+  it("refuses a production hostname that is another product's stage name, before any call", () => {
+    const h = harness({
+      config: {
+        productionSiteDomains: [
+          { hostname: 'new.pebbletech.my', zoneName: 'pebbletech.my' },
+          { hostname: 'cms-other.pebbletech.my', zoneName: 'pebbletech.my' },
+        ],
+      },
+    });
+    const res = h.run();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('hostname "cms-other.pebbletech.my" is shaped like a stage hostname');
+    expect(h.calls()).toEqual([]);
+  });
+
+  it('stops, writing no secret, when gh lists an environment with no name', () => {
+    const h = harness();
+    const res = h.runWith({ FAKE_GH_ENVS_SHAPE: 'noname' });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('gh environments: page 0, environment 0 has no string "name"');
+    expect(h.calls().filter((c) => c.cli === 'gh' && c.args[0] === 'secret' && c.args[1] === 'set')).toEqual([]);
+  });
+
+  it('stops, writing no secret, when gh lists a secret with no name', () => {
+    const h = harness();
+    expect(h.run().status).toBe(0);
+    const first = h.calls().length;
+    const res = h.runWith({ FAKE_GH_SECRETS_SHAPE: 'noname' });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('gh secret list: entry 0 has no string "name"');
+    expect(
+      h
+        .calls()
+        .slice(first)
+        .filter((c) => c.cli === 'gh' && c.args[0] === 'secret' && c.args[1] === 'set')
+    ).toEqual([]);
+  });
+
+  it('clears a stale R2 half before it stores the new pair, and a failed second write stays repairable', () => {
+    // Staging has its environment and only the old secret: an earlier run died after storing half.
+    const h = harness({ environments: { staging: [{ id: 1, name: 'main', type: 'branch' }] } });
+    const state = JSON.parse(h.stateNow()) as { secrets: Record<string, string[]> };
+    state.secrets.staging = ['PG_ADMIN_URL', 'R2_SECRET_ACCESS_KEY'];
+    writeFileSync(h.state, JSON.stringify(state));
+    const failing = h.runWith({ FAKE_GH_FAIL_SET: 'R2_SECRET_ACCESS_KEY' });
+    expect(failing.status).toBe(1);
+    const calls = h.calls().filter((c) => c.cli === 'gh' && c.args[0] === 'secret' && c.args.includes('staging'));
+    const order = calls.map((c) => `${c.args[1]} ${c.args[2]}`);
+    expect(order.indexOf('delete R2_SECRET_ACCESS_KEY')).toBeGreaterThanOrEqual(0);
+    expect(order.indexOf('delete R2_SECRET_ACCESS_KEY')).toBeLessThan(order.indexOf('set R2_ACCESS_KEY_ID'));
+    // The failed run left one half only, so the next run sees the pair as incomplete and makes it whole.
+    const left = (JSON.parse(h.stateNow()) as { secrets: Record<string, string[]> }).secrets.staging!;
+    expect(left.filter((name) => name.startsWith('R2_'))).toEqual(['R2_ACCESS_KEY_ID']);
+    expect(h.run().status).toBe(0);
+    const whole = (JSON.parse(h.stateNow()) as { secrets: Record<string, string[]> }).secrets.staging!;
+    expect(whole.filter((name) => name.startsWith('R2_')).sort()).toEqual(['R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY']);
+  });
+
+  it('does not take a note of the login title for the login, and still mints', () => {
+    const note = { id: 'n1', folder_id: 'fold-pw', title: 'CMS Pebbletech Staging Admin', item_type: 'note' };
+    const h = harness({ pass: { folders: TREE, items: [note] } });
+    const res = h.run();
+    expect(res.status).toBe(0);
+    expect(
+      h.calls().filter((c) => c.cli === 'pass-cli' && c.args[0] === 'item' && c.args[1] === 'create')
+    ).toHaveLength(2);
+  });
+
+  it('keeps a GH_HOST in the environment from redirecting any gh call, and names github.com itself', () => {
+    const h = harness();
+    expect(h.runWith({ GH_HOST: 'ghe.evil.example' }).status).toBe(0);
+    const gh = h.calls().filter((c) => c.cli === 'gh');
+    expect(gh.length).toBeGreaterThan(10);
+    expect(gh.filter((c) => c.envNames.includes('GH_HOST'))).toEqual([]);
+    const repoOf = (c: { args: string[] }) => c.args[c.args.indexOf('--repo') + 1];
+    expect(
+      gh.filter((c) => c.args.includes('--repo')).filter((c) => repoOf(c) !== `github.com/${CONFIG.repo}`)
+    ).toEqual([]);
+    expect(
+      gh.filter((c) => c.args[0] === 'api').filter((c) => c.args.slice(1, 3).join(' ') !== '--hostname github.com')
+    ).toEqual([]);
+  });
+
+  it('sends VERCEL_TOKEN to api.vercel.com only, whatever VERCEL_API_URL says', () => {
+    const h = harness();
+    const fetchLog = path.join(h.dir, 'fetch.log');
+    writeFileSync(fetchLog, '');
+    const res = h.runBin(
+      'domains',
+      { VERCEL_TOKEN: 'SECRET-TOKEN', VERCEL_API_URL: 'http://127.0.0.1:9', FETCH_LOG: fetchLog },
+      ['--import', path.join(FAKES, 'fetch-recorder.mjs')]
+    );
+    expect(res.status).toBe(1);
+    const urls = readFileSync(fetchLog, 'utf8').split('\n').filter(Boolean);
+    expect(urls.length).toBeGreaterThan(0);
+    expect(urls.filter((url) => !url.startsWith('https://api.vercel.com/'))).toEqual([]);
+    expect(res.stdout + res.stderr).not.toContain('SECRET-TOKEN');
   });
 });
 
@@ -1446,7 +1603,7 @@ describe.concurrent('site domains: Vercel TXT challenges after a deploy', () => 
     );
     const elsewhere = d.h.runCommand('domains', { VERCEL_TOKEN: TOKEN, VERCEL_API_URL: 'https://example.com' });
     expect(elsewhere.status).not.toBe(0);
-    expect(elsewhere.stderr).toContain('VERCEL_API_URL may only be https://api.vercel.com');
+    expect(elsewhere.stderr).toContain('the Vercel API origin may only be https://api.vercel.com');
     expect(d.requests()).toEqual([]);
   });
 });
