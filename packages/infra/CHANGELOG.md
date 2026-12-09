@@ -1,5 +1,20 @@
 # @pebbletech/infra
 
+## 0.13.0
+
+### Minor Changes
+
+- f2d672b: `pebble-infra site bootstrap` and `pebble-infra site domains` move the client sites' shared `infra/bootstrap/admin.ts`
+  into the package: the one-time setup of a site's Neon branches, R2 buckets, DNS records, GitHub environments and first
+  admin login, and Vercel's TXT challenges after a deploy. The behaviour is the sites' own: each CLI keeps its own login,
+  `site bootstrap` holds no token, and only `site domains` takes one, `VERCEL_TOKEN`, sent to api.vercel.com only, secrets go stdin to stdin and are never printed, every step checks before it creates,
+  `--dry-run` makes real reads, and every `cf` call is pinned to the site's `cloudflareAccountId`. `site.json` is read
+  from `--config <path>`, else `infra/bootstrap/site.json` in the working directory or the nearest parent, not from next to
+  the running module. The output of `pass-cli` and `gh` is now checked for the keys it reads: a shape that is not the
+  expected one, including a `branch_policies` that is not a list, stops the run with the key path and the type found,
+  never a value. A login whose title is listed with no readable folder stops the run instead of minting a second one.
+- 867968f: Shared site stack workflows: `site-ci.yml`, `site-deploy-staging.yml`, `site-deploy-production.yml` and `site-preview-production.yml`, called from thin stubs a site copies, and shipped in the package under `workflows/`. `checkWorkflows` reads a caller of one of them as the jobs it runs (with the caller's inputs and secret names written in) and checks the call under a new rule, `call`: a full-sha pin, `toolkit-ref` equal to it, no `secrets: inherit`, only declared inputs and secrets passed by name. New exports from `@pebbletech/infra/testing`: `SHARED_WORKFLOWS` and `toolkitWorkflowPath`.
+
 ## 0.12.0
 
 ### Minor Changes
