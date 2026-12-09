@@ -84,21 +84,24 @@ publisher set up on npm first: see [Publishing a new package for the first time]
 
 ### Publishing a new package for the first time
 
-npm can add a trusted publisher only to a package that already exists, so the release workflow cannot make a
-package's first publish. Kong does these steps by hand, from his npm account; an agent never publishes to npm.
+The release workflow publishes with a trusted publisher and no token, so a new package needs one on npm before its
+first release. Kong does this by hand from his npm account (npm 11.10 or later); an agent never publishes to npm.
 
-1. Create the package on npm with a placeholder version `0.0.0-stage` (description "Temporary package placeholder
-   for staged publishing"), either from the `pebbletech` organisation page on npmjs.com or with `npm login` and
-   `npm publish` of a two-file placeholder. `@pebbletech/config`, `infra` and `cms` all began this way.
-2. Add the trusted publisher: on the package's Settings page on npmjs.com (GitHub Actions, organisation
-   `pebble-tech`, repository `toolkit`, workflow `release.yml`), or
-   `npm trust github @pebbletech/<name> --repo pebble-tech/toolkit --file release.yml --allow-publish`.
-   Check it with `npm trust list @pebbletech/<name>`.
-3. Merge the Version Packages PR straight away. A new trusted publisher must make its first publish within 2 days,
+1. Register the trusted publisher. This works before the package exists, and it creates the package name:
+
+   ```sh
+   npm login
+   npm trust github @pebbletech/<name> --repo pebble-tech/toolkit --file release.yml --allow-publish
+   npm trust list @pebbletech/<name>
+   ```
+
+   Do not publish a placeholder first: npm refuses version `0.0.0-stage` (403, "You cannot publish using the
+   version"); that version is npm's own placeholder.
+2. Merge the Version Packages PR straight away. A new trusted publisher must make its first publish within 2 days,
    or it expires.
 
-Until step 2 is done, the release fails for that package. Add the package's changeset only when Kong is ready to do
-steps 1 and 2.
+Until step 1 is done, the release fails for that package. Add the package's changeset only when Kong is ready to do
+step 1.
 
 ### Prereleases
 
