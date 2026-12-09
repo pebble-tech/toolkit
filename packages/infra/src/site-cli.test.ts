@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   assertBootstrapHostname,
+  assertProductionDomains,
   bootstrap,
   lockPath,
   mediaCacheRuleBody,
@@ -1257,6 +1258,48 @@ describe.concurrent('the review round on secrets, gh output, hostnames and the V
     expect(urls.length).toBeGreaterThan(0);
     expect(urls.filter((url) => !url.startsWith('https://api.vercel.com/'))).toEqual([]);
     expect(res.stdout + res.stderr).not.toContain('SECRET-TOKEN');
+  });
+});
+
+describe.concurrent("a dry run reads what exists, and the site's own apex is a stage zone", () => {
+  it('stops a dry run, as a real run, when the policy list of an existing environment cannot be read', () => {
+    const existing = { staging: [{ id: 900, name: '*', type: 'branch' }] };
+    for (const args of [['--dry-run'], []]) {
+      const h = harness({ environments: existing });
+      const res = h.runWith({ FAKE_GH_POLICIES_FAIL: '1' }, ...args);
+      expect([args, res.status]).toEqual([args, 1]);
+      expect(res.stderr).toContain('gh api --paginate --slurp failed (exit 1): fake gh: HTTP 502');
+    }
+  });
+
+  it('still dry-runs an environment that does not exist yet, whose policy list cannot exist', () => {
+    const h = harness();
+    const res = h.runWith({ FAKE_GH_POLICIES_FAIL: '1' }, '--dry-run');
+    expect(res.status).toBe(0);
+  });
+
+  it('applies the same zone list wherever production hostnames are checked (bootstrap and domains call it)', () => {
+    const inside = {
+      ...CONFIG,
+      apex: 'example.net',
+      productionSiteDomains: [{ hostname: 'new.sub.example.net', zoneName: 'sub.example.net' }],
+    };
+    expect(() => assertProductionDomains(inside)).toThrow(/inside the stage zone example\.net/);
+    const apexItself = { ...inside, productionSiteDomains: [{ hostname: 'new.example.net', zoneName: 'example.net' }] };
+    expect(() => assertProductionDomains(apexItself)).not.toThrow();
+  });
+
+  it("refuses a production zone inside this site's own apex, in bootstrap", () => {
+    const h = harness({
+      config: {
+        apex: 'example.net',
+        productionSiteDomains: [{ hostname: 'new.sub.example.net', zoneName: 'sub.example.net' }],
+      },
+    });
+    const res = h.run();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('zone "sub.example.net" is a name inside the stage zone example.net');
+    expect(h.calls()).toEqual([]);
   });
 });
 

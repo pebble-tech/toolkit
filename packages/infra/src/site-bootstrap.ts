@@ -43,7 +43,7 @@ import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-import { assertCustomHostname, assertProduct } from './names.js';
+import { assertCustomHostname, assertProduct, STAGE_ZONES } from './names.js';
 import {
   assertOnePage,
   branchPolicies,
@@ -387,13 +387,16 @@ class Bootstrap {
 
   // The repository's environments, every page. Read before anything is written, so a stage's secrets are listed only
   // where its environment exists, and any failed read stops the run.
+  private environmentsOnGithub = new Set<string>();
+
   private environmentNames(): Set<string> {
     const pages = json<unknown>(
       this.sh.run('gh', ['api', '--paginate', '--slurp', `repos/${this.config.repo}/environments?per_page=100`]).stdout,
       'gh environments'
     );
     // Any other shape stops the run: read as no environments, it would look like a first run and mint again.
-    return new Set(ghEnvironmentNames(pages));
+    this.environmentsOnGithub = new Set(ghEnvironmentNames(pages));
+    return this.environmentsOnGithub;
   }
 
   // A failed listing stops the run: read as empty, it would overwrite existing credentials.
@@ -413,6 +416,8 @@ class Bootstrap {
 
   // The environment, taking deployments only from main (and, for production, release tags): a job a pull request's
   // own workflow starts runs on the PR's ref, so it never enters the environment or sees its secrets.
+  // `exists`: the environment is already on GitHub (read before any write). Only a dry run of one that is not has no policy
+  // list to read (its creation was only printed); for one that exists, a failed read stops the run, dry or real.
   environment(name: string, tags: boolean) {
     const repo = `repos/${this.config.repo}/environments/${name}`;
     const body = this.file(`env-${name}.json`, {
@@ -423,9 +428,8 @@ class Bootstrap {
     const listed = this.sh.run(
       'gh',
       ['api', '--paginate', '--slurp', `${repo}/deployment-branch-policies?per_page=100`],
-      { allowFail: this.sh.dryRun }
+      { allowFail: this.sh.dryRun && !this.environmentsOnGithub.has(name) }
     );
-    // Only a dry run reads past a failure (its environment's creation was only printed); a real run stops on it.
     const pages = listed.status === 0 ? json<unknown>(listed.stdout, 'gh deployment-branch-policies') : [];
     const policies = branchPolicies(pages);
     const wanted = [{ name: 'main', type: 'branch' }, ...(tags ? [{ name: RELEASE_TAGS, type: 'tag' }] : [])];
@@ -890,10 +894,17 @@ class Bootstrap {
 
 // Every production hostname goes through the check the deploy makes (Stage.assertCustomHostname), before any write: a
 // name outside that contract (another product's stage hostname, a hyphenated label) never gets a record here.
+// The zones stage hostnames live in: the toolkit's own, and this site's apex (the zone its `<kind>-<product>` names are in).
+// One list, for every place a production hostname is checked.
+export function stageZonesOf(config: SiteConfig): string[] {
+  return [...new Set([...STAGE_ZONES, config.apex])];
+}
+
 export function assertProductionDomains(config: SiteConfig): void {
   if (!Array.isArray(config.productionSiteDomains)) throw new Error('site.json productionSiteDomains is not a list');
+  const zones = stageZonesOf(config);
   for (const domain of config.productionSiteDomains) {
-    assertCustomHostname(domain.hostname, domain.zoneName);
+    assertCustomHostname(domain.hostname, domain.zoneName, zones);
   }
 }
 

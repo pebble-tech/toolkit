@@ -217,6 +217,11 @@ if (cli === 'neonctl') {
       state.environments ??= {};
       if (!(env in state.environments)) process.exit(1); // 404: no such environment
       if (method === 'GET') {
+        // FAKE_GH_POLICIES_FAIL: the read fails, as a network or permission error would.
+        if (knobs.FAKE_GH_POLICIES_FAIL === '1') {
+          process.stderr.write('fake gh: HTTP 502\n');
+          process.exit(1);
+        }
         // Pages of two, as GitHub pages them (30 by default); --paginate --slurp prints every page in one array.
         const all = state.environments[env];
         const pages = [];
