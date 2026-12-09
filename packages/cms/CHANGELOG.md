@@ -1,5 +1,13 @@
 # @pebbletech/cms
 
+## 0.5.3
+
+### Patch Changes
+
+- f2e8b44: `@pebbletech/cms/site` now re-exports `@pebbletech/cms-site` (same names, same behaviour). Sites should import `@pebbletech/cms-site`, which has no peers.
+- Updated dependencies [f2e8b44]
+  - @pebbletech/cms-site@0.1.0
+
 ## 0.5.2
 
 ### Patch Changes
