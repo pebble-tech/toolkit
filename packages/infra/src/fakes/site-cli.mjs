@@ -196,7 +196,10 @@ if (cli === 'neonctl') {
   if (args[0] === 'api') {
     // Environments and their deployment branch policies; any other API call answers nothing.
     const route = (args.find((a) => a.startsWith('repos/')) ?? '').split('?')[0];
-    const env = /\/environments\/([^/]+)/.exec(route)?.[1];
+    // GitHub environment names are case-insensitive: the name as stored is the one a request resolves to.
+    const rawEnv = /\/environments\/([^/]+)/.exec(route)?.[1];
+    const env =
+      rawEnv && (Object.keys(state.environments ?? {}).find((k) => k.toLowerCase() === rawEnv.toLowerCase()) ?? rawEnv);
     const method = args.includes('-X') ? opt('-X') : 'GET';
     if (route.endsWith('/environments') && method === 'GET') {
       const names = Object.keys(state.environments ?? {});
@@ -244,7 +247,9 @@ if (cli === 'neonctl') {
     }
     process.exit(0);
   }
-  const env = opt('--env');
+  const env =
+    opt('--env') &&
+    (Object.keys(state.secrets ?? {}).find((k) => k.toLowerCase() === opt('--env').toLowerCase()) ?? opt('--env'));
   if (args[0] === 'secret' && args[1] === 'list')
     out(knobs.FAKE_GH_SECRETS_SHAPE === 'noname' ? [{}] : (state.secrets[env] ?? []).map((name) => ({ name })));
   else if (args[0] === 'secret' && args[1] === 'delete') {

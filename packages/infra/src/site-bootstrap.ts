@@ -395,7 +395,8 @@ class Bootstrap {
       'gh environments'
     );
     // Any other shape stops the run: read as no environments, it would look like a first run and mint again.
-    this.environmentsOnGithub = new Set(ghEnvironmentNames(pages));
+    // Environment names are case-insensitive on GitHub: kept lower-cased, and looked up lower-cased.
+    this.environmentsOnGithub = new Set(ghEnvironmentNames(pages).map(lower));
     return this.environmentsOnGithub;
   }
 
@@ -428,7 +429,7 @@ class Bootstrap {
     const listed = this.sh.run(
       'gh',
       ['api', '--paginate', '--slurp', `${repo}/deployment-branch-policies?per_page=100`],
-      { allowFail: this.sh.dryRun && !this.environmentsOnGithub.has(name) }
+      { allowFail: this.sh.dryRun && !this.environmentsOnGithub.has(lower(name)) }
     );
     const pages = listed.status === 0 ? json<unknown>(listed.stdout, 'gh deployment-branch-policies') : [];
     const policies = branchPolicies(pages);
@@ -859,7 +860,7 @@ class Bootstrap {
     const existing = new Map(
       STAGES.map((stage) => [
         stage.github,
-        environments.has(stage.github) ? this.ghSecretNames(stage.github) : new Set<string>(),
+        environments.has(lower(stage.github)) ? this.ghSecretNames(stage.github) : new Set<string>(),
       ])
     );
     const cacheRuleset = this.cacheRuleset(zoneId);

@@ -1303,6 +1303,30 @@ describe.concurrent("a dry run reads what exists, and the site's own apex is a s
   });
 });
 
+describe.concurrent('GitHub environment names are case-insensitive', () => {
+  it('finds an environment that GitHub lists in another case, keeps its secrets and asks for no password', () => {
+    const all = ['PG_ADMIN_URL', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'FIRST_ADMIN_PASSWORD'];
+    const h = harness({
+      environments: {
+        Staging: [{ id: 1, name: 'main', type: 'branch' }],
+        Production: [
+          { id: 2, name: 'main', type: 'branch' },
+          { id: 3, name: RELEASE_TAG_GLOB, type: 'tag' },
+        ],
+      },
+    });
+    const state = JSON.parse(h.stateNow()) as { secrets: Record<string, string[]> };
+    state.secrets = { Staging: [...all], Production: [...all] };
+    writeFileSync(h.state, JSON.stringify(state));
+    // Both logins exist, so no Proton Pass inputs are needed; read as absent, they would be, and a login would be minted.
+    const res = h.runWith({ PASS_VAULT_NAME: '', PASS_FOLDER_ID: '' });
+    expect(res.stderr).toBe('');
+    expect(res.status).toBe(0);
+    expect(h.calls().filter((c) => c.cli === 'gh' && c.args[0] === 'secret' && c.args[1] === 'set')).toEqual([]);
+    expect(h.calls().filter((c) => c.cli === 'pass-cli')).toEqual([]);
+  });
+});
+
 describe.concurrent('assertBootstrapHostname', () => {
   const [staging, production] = STAGES as [(typeof STAGES)[0], (typeof STAGES)[0]];
 
