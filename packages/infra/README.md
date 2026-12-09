@@ -1241,6 +1241,11 @@ Inputs:
 - `verify-setup` (CI, empty): shell run in the verify job after the install and before `pnpm verify`, for a site whose
   tests need more (a browser: `pnpm exec playwright install --with-deps chromium`). Empty skips the step.
 
+The shared workflows run no file from the site's `scripts/`. CI's CMS migration check is `pnpm exec pebble-site-guard
+cms-migrations [base-sha]` (CMS app in `apps/cms`), run from the repository root, so a site that calls `site-ci.yml`
+lists `@pebbletech/cms-site` in its root `package.json` (an app's own dependency is not on the root's PATH, so
+`pnpm exec` would not find the bin), and can delete its own `scripts/check-cms-migrations.sh`.
+
 Secrets the workflows declare, each passed by name from the caller (`NAME: ${{ secrets.NAME }}`), never `secrets:
 inherit`:
 
