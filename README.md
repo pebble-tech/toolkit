@@ -80,7 +80,25 @@ Changesets drives versions; `.github/workflows/release.yml` publishes.
 Authentication: npm trusted publishing, with no token. Every published package has a trusted publisher on npmjs.com
 for GitHub Actions (organisation `pebble-tech`, repository `toolkit`, workflow `release.yml`), and the workflow's
 `id-token: write` is what npm checks; each publish gets provenance. A new package's first publish needs a trusted
-publisher set up on npm first.
+publisher set up on npm first: see [Publishing a new package for the first time](#publishing-a-new-package-for-the-first-time).
+
+### Publishing a new package for the first time
+
+npm can add a trusted publisher only to a package that already exists, so the release workflow cannot make a
+package's first publish. Kong does these steps by hand, from his npm account; an agent never publishes to npm.
+
+1. Create the package on npm with a placeholder version `0.0.0-stage` (description "Temporary package placeholder
+   for staged publishing"), either from the `pebbletech` organisation page on npmjs.com or with `npm login` and
+   `npm publish` of a two-file placeholder. `@pebbletech/config`, `infra` and `cms` all began this way.
+2. Add the trusted publisher: on the package's Settings page on npmjs.com (GitHub Actions, organisation
+   `pebble-tech`, repository `toolkit`, workflow `release.yml`), or
+   `npm trust github @pebbletech/<name> --repo pebble-tech/toolkit --file release.yml --allow-publish`.
+   Check it with `npm trust list @pebbletech/<name>`.
+3. Merge the Version Packages PR straight away. A new trusted publisher must make its first publish within 2 days,
+   or it expires.
+
+Until step 2 is done, the release fails for that package. Add the package's changeset only when Kong is ready to do
+steps 1 and 2.
 
 ### Prereleases
 
