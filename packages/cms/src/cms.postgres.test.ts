@@ -256,15 +256,17 @@ describe.skipIf(skipped)(`@pebbletech/cms on Postgres${skipped ? ` (${skipReason
   test('by default the schema is not pushed: a fresh database gets no tables, and telemetry is off', async () => {
     const empty = `${DATABASE}_nopush`;
     await sql('postgres', `CREATE DATABASE ${empty}`);
-    const defaults = await createCmsConfig({ databaseUrl: databaseUrl(empty) });
-    const bare = await getPayload({ config: defaults, key: 'nopush' });
+    // Payload starts inside the try, so a start that fails still drops the database.
+    let bare: Awaited<ReturnType<typeof getPayload>> | undefined;
     try {
+      const defaults = await createCmsConfig({ databaseUrl: databaseUrl(empty) });
+      bare = await getPayload({ config: defaults, key: 'nopush' });
       expect(defaults.telemetry).toBe(false);
       const tables = await sql(empty, `SELECT table_name FROM information_schema.tables WHERE table_schema = 'cms'`);
       expect(tables).toEqual([]);
     } finally {
-      await bare.destroy();
-      const pool = (bare.db as unknown as { pool?: { ended: boolean; end(): Promise<void> } }).pool;
+      await bare?.destroy();
+      const pool = (bare?.db as unknown as { pool?: { ended: boolean; end(): Promise<void> } } | undefined)?.pool;
       if (pool && !pool.ended) await pool.end();
       await sql('postgres', `DROP DATABASE IF EXISTS ${empty}`);
     }
