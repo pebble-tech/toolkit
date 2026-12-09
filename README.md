@@ -42,7 +42,11 @@ is a web-only product's program and production workflow; [examples/basefresh](ex
 program with its three workflows, all tested. A site's previews and staging deploys come from two reusable workflows,
 [site-build](.github/workflows/site-build.yml) and [site-deploy](.github/workflows/site-deploy.yml), called from
 copyable stubs ([.github/site-deploy/stubs](.github/site-deploy/stubs)); packages/infra/README.md "Site deploy
-workflows" has how.
+workflows" has how. Its CI, staging deploy, release and production preview come from four more
+([site-ci](.github/workflows/site-ci.yml), [site-deploy-staging](.github/workflows/site-deploy-staging.yml),
+[site-deploy-production](.github/workflows/site-deploy-production.yml),
+[site-preview-production](.github/workflows/site-preview-production.yml)), called from stubs in the same place;
+packages/infra/README.md "Site stack workflows" has how.
 
 Two Pulumi programs here belong to no product and are applied by hand: [bootstrap/](bootstrap/README.md), each AWS
 account's shared bootstrap (GitHub OIDC provider, state bucket, state KMS keys, alarm topic), once per account; and

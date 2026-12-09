@@ -1,0 +1,33 @@
+name: Preview production
+
+# Copy to .github/workflows/preview-production.yml. By hand, from main only: the toolkit's site-preview-production.yml
+# runs `pulumi preview --diff` of the prod stack with the release's config, and changes nothing. Replace
+# 0000000000000000000000000000000000000000 with the toolkit commit tagged @pebbletech/infra@<the version infra/
+# installs>.
+#
+#   gh workflow run preview-production.yml --repo <repo> --ref main
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    permissions:
+      contents: read
+      id-token: write
+    uses: pebble-tech/toolkit/.github/workflows/site-preview-production.yml@0000000000000000000000000000000000000000 # @pebbletech/infra@0.13.0
+    with:
+      product: basesite
+    # Passed by name, never `secrets: inherit`: the values live in the production environment.
+    secrets:
+      AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+      PG_ADMIN_URL: ${{ secrets.PG_ADMIN_URL }}
+      VERCEL_API_TOKEN: ${{ secrets.VERCEL_API_TOKEN }}
+      VERCEL_TOKEN_MARKETING: ${{ secrets.VERCEL_TOKEN_MARKETING }}
+      VERCEL_TOKEN_CMS: ${{ secrets.VERCEL_TOKEN_CMS }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      SLACK_POSTCARD_WEBHOOK_URL: ${{ secrets.SLACK_POSTCARD_WEBHOOK_URL }}

@@ -1218,6 +1218,83 @@ What a project-scoped token may not cover is listed under
 `vercel deploy --prebuilt` with `VERCEL_ORG_ID`/`VERCEL_PROJECT_ID` are expected to need the project only, and were not
 run against Vercel here.
 
+## Site stack workflows
+
+A site stamped from base-site (bfa-web, pebbletech-web) runs four more workflows that were copies in each repository
+and are now reusable workflows here, each called from a thin caller the site keeps:
+
+| Toolkit workflow | Site caller (copy from [.github/site-deploy/stubs](../../.github/site-deploy/stubs)) | Trigger (in the caller) |
+|---|---|---|
+| [`site-ci.yml`](../../.github/workflows/site-ci.yml) | `ci.yml` (keep the name: the release gate reads its runs) | push to main, pull request |
+| [`site-deploy-staging.yml`](../../.github/workflows/site-deploy-staging.yml) | `deploy-staging.yml` | push to main on the listed paths, dispatch |
+| [`site-deploy-production.yml`](../../.github/workflows/site-deploy-production.yml) | `deploy-production.yml` (also holds the run-wide `deploy-production` group) | release published |
+| [`site-preview-production.yml`](../../.github/workflows/site-preview-production.yml) | `preview-production.yml` | dispatch, main only |
+
+Inputs:
+
+- `toolkit-ref` (staging and production, required): the caller's `uses:` sha, written again as a string. The deploy
+  job checks out the toolkit's locked Vercel CLI and `site-deploy.mjs` there, and fails unless it is 40 hex characters.
+- `product` (the three stack workflows, required): `site.json`'s product, the state path segment.
+- `stamp-create-api-key` (staging and production, `false`): `true` for a site whose program outputs
+  `stampCreateApiKey`; the seed then gets it as `STAMP_CREATE_API_KEY`. It is a stack output, not a secret any
+  environment holds, so there is no secret for it.
+- `verify-setup` (CI, empty): shell run in the verify job after the install and before `pnpm verify`, for a site whose
+  tests need more (a browser: `pnpm exec playwright install --with-deps chromium`). Empty skips the step.
+
+Secrets the workflows declare, each passed by name from the caller (`NAME: ${{ secrets.NAME }}`), never `secrets:
+inherit`:
+
+- staging: `AWS_DEPLOY_ROLE_ARN`, `PG_ADMIN_URL`, `VERCEL_API_TOKEN`, `VERCEL_TOKEN_MARKETING`, `VERCEL_TOKEN_CMS`,
+  `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `FIRST_ADMIN_PASSWORD`, `SLACK_POSTCARD_WEBHOOK_URL_STAGING`;
+- production: the same with `SLACK_POSTCARD_WEBHOOK_URL` in place of the staging webhook;
+- production preview: production's, less `FIRST_ADMIN_PASSWORD` (it reads none of it);
+- CI: none.
+
+They stay secrets of the `staging` and `production` environments: the toolkit job sets `environment:`, so it receives
+the environment's value (as for [site-deploy](#the-vercel-token)).
+
+What `PEBBLE_INFRA_VALUES: ${{ toJSON(secrets) }}` holds in these jobs is not verified against GitHub. If a called job
+that sets `environment:` sees that environment's secrets without the caller passing them, `toJSON(secrets)` holds every
+one of them, `FIRST_ADMIN_PASSWORD` in the production preview included. That is what the sites' own copies handed it
+before, so the scope is never wider than before; the list above is what each workflow reads, not a proven narrowing.
+`pebble-infra` reads only the entries' names from it. `checkWorkflows` and the goldens count only the passed names
+toward a required entry, so a caller that leaves out a needed secret still fails the check.
+
+What does not move to an input: the GitHub environments (`staging`, `production`: the only ones each deploy role
+trusts), the `pulumi-staging` and `pulumi-prod` groups, the state buckets and KMS aliases, the release gate (the
+released commit is on main and `ci.yml` passed on a push to main for it), the runners (secrets only on GitHub's) and
+the step list. `if: github.repository != 'pebble-tech/base-site'` stays in the jobs, so the template never deploys.
+
+OIDC: a job in a called workflow gets the caller's token claims for `sub` (`repo:<org>/<repo>:environment:<env>`, or
+the immutable `repo:<org>@<id>/<repo>@<id>:…`); only `job_workflow_ref` names the toolkit file. A `DeployRole` trusts
+`aud` and `sub` only, so its trust does not change. It would change only for a repository whose OIDC subject template
+adds `job_workflow_ref`, which `github.subjectPrefix` does not accept.
+
+Check names change: GitHub shows a called job as `<caller job> / <called job>`, so CI's checks become `ci / verify`
+and `ci / cms-build`. Rename them in the branch's required checks when the caller lands.
+
+### Bump the pin
+
+Each caller pins the toolkit commit tagged `@pebbletech/infra@<version>`, the version `infra/` installs, in `uses:` and
+(staging, production) `toolkit-ref`, the same sha, with the comment `# @pebbletech/infra@<version>`. Bump
+`@pebbletech/infra` and every pin together: `checkWorkflows` checks a caller against the shared workflow this package
+ships, which is that commit's file. `checkWorkflows` cannot tell which commit a sha is: a caller left at an older sha
+after the package moves on still passes it. The site's pin test (one sha everywhere, each commented with the version
+`infra/` installs) is what ties the two; keep it.
+
+### Check the callers
+
+`checkWorkflows` reads a job whose `uses:` names one of these four as the jobs it calls, with the caller's inputs
+written in and each secret renamed to the name the caller passes, under `<file>#<caller job>/<called job>`. The site's
+test lists its callers in `workflows` and changes nothing else. It also checks the call itself (rule `call`): the ref
+is a full commit sha, `toolkit-ref` is that sha, no `secrets: inherit`, each secret is passed as
+`${{ secrets.NAME }}`, a boolean input is a YAML boolean, the caller job holds no concurrency group or strategy of its own, and no
+input or secret the workflow does not declare, nor a required input left out. `toJSON(secrets)` in a called job holds
+the called workflow's keys, so an entry counts as set only when the caller passes that key from a secret its
+environment sets.
+`toolkitWorkflowPath('site-deploy-staging.yml')` (from `@pebbletech/infra/testing`) is the shipped file, for a site
+test that reads it (the stack outputs its steps read, say). `toolkitWorkflows` points the check at another directory.
+
 ## Test a program
 
 `@pebbletech/infra/testing` runs a program against Pulumi's mocks and returns every registered resource with the
@@ -1283,6 +1360,7 @@ expect(
 | `lock` | a `preview` or `prepare --preview-only` passes `--clear-lock`; on a long-lived stack whose lock a job clears, a job holds a group another job on it does not, holds an expression as its group, or may be cancelled in progress (its own group or the workflow's); a job on one `pr-<n>` stack holds another group than the other jobs on that stack; two jobs of one run on one stack, matrix copies included, share only the workflow's group with no `needs` between them (or, for copies, no `max-parallel: 1`) |
 | `concurrency` | a long-lived stack whose lock a job clears is touched by more than one job, and a job's group does not set `queue: max` (a newer run would drop a pending one) |
 | `migrate` | it runs `up` on a stack in `database.stacks` without the migrate-first shape below in the same job, or with any other condition on its steps, `up`'s included |
+| `call` | it calls one of the toolkit's workflows at a ref other than a full commit sha; or calls a [site stack workflow](#site-stack-workflows) with `secrets: inherit`, a secret passed as anything but `${{ secrets.NAME }}`, an input or secret it does not declare, a required input left out, a `toolkit-ref` other than the `uses:` sha, or one this package does not ship |
 
 What the helper reads, and nothing else. It never works out what a non-literal value will be:
 - **Expressions**: a value is an expression only inside `${{ }}`; bare text is literal, so `role-to-assume:

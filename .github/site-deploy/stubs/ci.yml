@@ -1,0 +1,25 @@
+name: CI
+
+# Copy to .github/workflows/ci.yml, under that name: the production gate looks for a green push run of ci.yml on main.
+# Every PR and every push to main: the toolkit's site-ci.yml runs verify and cms-build on Ubicloud, with no secret
+# besides GITHUB_TOKEN. Replace 0000000000000000000000000000000000000000 with the toolkit commit tagged
+# @pebbletech/infra@<the version infra/ installs>. The checks show as `ci / verify` and `ci / cms-build`: name those in
+# the branch's required checks.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    permissions:
+      contents: read
+    uses: pebble-tech/toolkit/.github/workflows/site-ci.yml@0000000000000000000000000000000000000000 # @pebbletech/infra@0.13.0
+    # A site whose tests need more than the install (a browser, say) sets it here; empty skips the step.
+    with:
+      verify-setup: ''

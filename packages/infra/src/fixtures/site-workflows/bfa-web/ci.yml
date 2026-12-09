@@ -1,0 +1,135 @@
+name: CI
+
+# Every PR and every push to main, on Ubicloud (no secret besides GITHUB_TOKEN): lint, format, containment,
+# typecheck and tests (`pnpm verify`, the CMS tests on Postgres), the CMS migration check, then the builds, and the
+# CMS built alone from a fresh checkout as the deploys build it (cms-build). Jobs that
+# hold any other secret stay on GitHub's runners (pbstack decision 0059).
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PG_ADMIN_URL: postgresql://postgres:postgres@localhost:5432/postgres
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # The photo converter's test (cms-browser) runs in headless Chromium.
+      - name: Install Chromium for the browser tests
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Verify (lint, format, containment, typecheck, tests on Postgres)
+        run: pnpm verify
+
+      # On a throwaway database: main's migrations, then this branch's, then fail if the collections and the committed
+      # migrations disagree. On a push to main, the commit before the push is the base.
+      - name: CMS migrations apply on top of main's and match the collections
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        # Only a branch's first push (before = all zeros) has no base; any other base must exist, or the check fails.
+        run: |
+          if [ "$BASE_SHA" = 0000000000000000000000000000000000000000 ]; then
+            bash scripts/check-cms-migrations.sh
+          else
+            bash scripts/check-cms-migrations.sh "$BASE_SHA"
+          fi
+
+      # The site's build fails on Next.js or Payload in its module graph (the plugin in apps/marketing/vite.config.ts),
+      # then refuses them in what it deploys (apps/marketing/check-output.mjs): containment guards 1 and 3.
+      - name: Build (with the containment plugin and the deploy output check)
+        # The CMS loads its config at build time (NODE_ENV=production) and @pebbletech/cms refuses to without a secret
+        # or R2 settings: the secret is random and thrown away, the R2 settings placeholders (the build uploads nothing).
+        run: |
+          PAYLOAD_SECRET="$(openssl rand -hex 32)"
+          export PAYLOAD_SECRET
+          export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+          export R2_BUCKET=ci R2_ACCOUNT_ID=ci R2_ACCESS_KEY_ID=ci R2_SECRET_ACCESS_KEY=ci
+          pnpm build
+
+  cms-build:
+    # The CMS built alone from a fresh checkout, as deploy-staging.yml and deploy-production.yml build it (`vercel build`
+    # runs this same build script): nothing else in the workspace is built first, so a build that needs another
+    # package's output fails here on the pull request, not in a deploy. No secret: a random PAYLOAD_SECRET, placeholder
+    # R2 settings, and a throwaway Postgres.
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build the CMS alone, from the clean checkout
+        working-directory: apps/cms
+        run: |
+          PAYLOAD_SECRET="$(openssl rand -hex 32)"
+          export PAYLOAD_SECRET
+          export DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres
+          export R2_BUCKET=ci R2_ACCOUNT_ID=ci R2_ACCESS_KEY_ID=ci R2_SECRET_ACCESS_KEY=ci
+          pnpm build

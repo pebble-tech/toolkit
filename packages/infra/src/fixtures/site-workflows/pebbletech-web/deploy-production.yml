@@ -1,0 +1,252 @@
+name: Deploy production
+
+# Each published release: refuse unless CI passed for that commit, migrate prod's CMS schema with the owner login,
+# `pulumi up` prod, seed the first admin, build the CMS and the site here and deploy them to Vercel's production target
+# (`vercel deploy --prebuilt --prod`: the CMS from this checkout, the site through the toolkit's prepare), then the
+# read-only smoke.
+
+on:
+  release:
+    types: [published]
+
+# Holds the whole run, gate to smoke, so a release's smoke checks that release's deploy. queue: max: by default a group
+# keeps one pending run and a newer one cancels it, which would drop a waiting release.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+  queue: max
+
+permissions:
+  contents: read
+
+env:
+  # The toolkit commit tagged @pebbletech/infra@0.12.0, the version infra/ installs: its Vercel CLI and deploy script.
+  TOOLKIT: ${{ github.workspace }}/.toolkit/.github/site-deploy
+
+jobs:
+  gate:
+    # The template repo has no stacks: only a stamped client repo deploys.
+    if: github.repository != 'pebble-tech/base-site'
+    # GITHUB_TOKEN only, so Ubicloud.
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      sha: ${{ steps.ci.outputs.sha }}
+    steps:
+      # The commit must be on main, and CI must have passed on a push to main for it: a pull request's green run of
+      # an unmerged head does not count.
+      - name: Refuse unless the commit is on main and CI passed there
+        id: ci
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.sha }}
+          MAIN: ${{ github.event.repository.default_branch }}
+        run: |
+          gh --version | head -n 1
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$REF" --jq .sha)"
+          status="$(gh api "repos/$GITHUB_REPOSITORY/compare/$MAIN...$sha" --jq .status)"
+          if [ "$status" != behind ] && [ "$status" != identical ]; then
+            echo "::error title=Not released::$sha is not on $MAIN ($status). Release a commit of $MAIN."
+            exit 1
+          fi
+          green="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&branch=$MAIN&status=success&per_page=1" --jq .total_count)"
+          if [ "$green" = 0 ]; then
+            echo "::error title=Not released::CI has no successful push run on $MAIN for $sha."
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: production
+    # The only job on prod, and the only one that clears its lock (`--clear-lock`). Queue, never cancel.
+    concurrency:
+      group: pulumi-prod
+      cancel-in-progress: false
+      queue: max
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      site_url: ${{ steps.up.outputs.site_url }}
+      cms_url: ${{ steps.up.outputs.cms_url }}
+    env:
+      PULUMI_BACKEND_URL: s3://pebble-prd-pulumi-state/pebbletech/prod?region=ap-southeast-1
+      PULUMI_SECRETS_PROVIDER: awskms://alias/pebble-prd-pulumi-prod?region=ap-southeast-1
+    steps:
+      - name: Checkout the gated commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - name: Set up pnpm, Node.js, the dependencies and the Pulumi CLI
+        uses: pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881 # @pebbletech/infra@0.12.0
+
+      - name: Build the infra program
+        run: pnpm --dir infra build
+
+      - name: Assume the prod deploy role
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-southeast-1
+
+      - name: Prod's owner URL, before up (nothing before the first release)
+        id: before
+        run: |
+          pulumi login "$PULUMI_BACKEND_URL"
+          pnpm --dir infra exec pebble-infra outputs prod --github-output --if-exists
+
+      - name: Migrate prod's CMS schema
+        if: steps.before.outputs.database_owner_url != ''
+        env:
+          DATABASE_URL: ${{ steps.before.outputs.database_owner_url }}
+          PAYLOAD_SECRET: ${{ steps.before.outputs.payload_secret }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: pnpm cms:migrate
+
+      - name: Pulumi up (prod)
+        id: up
+        env:
+          PEBBLE_INFRA_VALUES: ${{ toJSON(secrets) }}
+          VERCEL_TEAM_ID: ${{ vars.VERCEL_TEAM_ID }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          MEDIA_BASE_URL: ${{ vars.MEDIA_BASE_URL }}
+        run: pnpm --dir infra exec pebble-infra up prod --entries dist/entries.js --clear-lock
+
+      - name: Migrate prod's new CMS schema (first release)
+        if: steps.before.outputs.database_owner_url == ''
+        env:
+          DATABASE_URL: ${{ steps.up.outputs.database_owner_url }}
+          PAYLOAD_SECRET: ${{ steps.up.outputs.payload_secret }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: pnpm cms:migrate
+
+      # The first admin from the environment's secret while the users table is empty (until then the CMS blocks
+      # /admin/create-first-user), and the preview reader's key. Idempotent; prints no secret.
+      - name: Seed prod
+        env:
+          DATABASE_URL: ${{ steps.up.outputs.database_owner_url }}
+          PAYLOAD_SECRET: ${{ steps.up.outputs.payload_secret }}
+          CMS_PREVIEW_API_KEY: ${{ steps.up.outputs.preview_api_key }}
+          STAMP_CREATE_API_KEY: ${{ steps.up.outputs.stamp_create_api_key }}
+          FIRST_ADMIN_EMAIL: ${{ vars.FIRST_ADMIN_EMAIL }}
+          FIRST_ADMIN_PASSWORD: ${{ secrets.FIRST_ADMIN_PASSWORD }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: pnpm cms:seed
+
+      - name: Check out the toolkit's locked Vercel CLI and deploy script
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: pebble-tech/toolkit
+          ref: 09a18608e88b37fda38038151fda0bcb41254881 # @pebbletech/infra@0.12.0
+          path: .toolkit
+          sparse-checkout: .github/site-deploy
+          persist-credentials: false
+
+      - name: Install the locked Vercel CLI with scripts off
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix "$TOOLKIT/vercel"
+          "$TOOLKIT/vercel/node_modules/.bin/vercel" --version | tail -n 1
+
+      # The project file is written from main's ids and settings, so `vercel build` needs no pull, link or token. The
+      # config needs a DATABASE_URL but the build opens no connection, so it gets the runtime login, never the owner's.
+      - name: Build the CMS (Next.js) into .vercel/output
+        env:
+          ORG_ID: ${{ vars.VERCEL_TEAM_ID }}
+          PROJECT_ID: ${{ steps.up.outputs.cms_project_id }}
+          VERCEL_TELEMETRY_DISABLED: '1'
+          STAGE: prod
+          CMS_URL: ${{ steps.up.outputs.cms_url }}
+          MARKETING_URL: ${{ steps.up.outputs.site_url }}
+          DATABASE_URL: ${{ steps.up.outputs.database_runtime_url }}
+          PAYLOAD_SECRET: ${{ steps.up.outputs.payload_secret }}
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ACCOUNT_ID: ${{ vars.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          MEDIA_BASE_URL: ${{ vars.MEDIA_BASE_URL }}
+        run: |
+          mkdir -p .vercel
+          jq -n --arg org "$ORG_ID" --arg project "$PROJECT_ID" \
+            '{orgId: $org, projectId: $project, settings: {framework: "nextjs", rootDirectory: "apps/cms", nodeVersion: "24.x"}}' \
+            > .vercel/project.json
+          "$TOOLKIT/vercel/node_modules/.bin/vercel" build --prod --yes
+
+      # In the checkout where `vercel build` ran: the output's functions map traced files from it (node_modules,
+      # apps/cms/.next). Ids from main (vars.VERCEL_TEAM_ID and the prod stack's output) in this step's env, which the CLI
+      # prefers over .vercel/project.json, so a project.json written during the build cannot redirect the deploy. The
+      # token sits only in this step's env, which keeps it out of the build's direct reach, but that is not a security
+      # boundary on this path. The boundary is that only main's code runs in this job.
+      - name: Deploy the CMS to Vercel (production)
+        env:
+          VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID }}
+          VERCEL_PROJECT_ID: ${{ steps.up.outputs.cms_project_id }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN_CMS || secrets.VERCEL_API_TOKEN }}
+          VERCEL_TELEMETRY_DISABLED: '1'
+        run: |
+          "$TOOLKIT/vercel/node_modules/.bin/vercel" deploy --prebuilt --prod --yes > "$RUNNER_TEMP/cms-out"
+          node "$TOOLKIT/site-deploy.mjs" deployment-url "$RUNNER_TEMP/cms-out"
+
+      # The same build previews and staging get (vite build, then the containment check on its output); its runtime
+      # env comes from the prod stack.
+      - name: Build the site into apps/marketing/.vercel/output
+        run: pnpm --filter @site/marketing build
+
+      # The toolkit's prepare, as for previews: a fresh directory holding only .vercel/output, refusing symlinks,
+      # files from outside the output and function configs that map files or set their own environment.
+      - name: Deploy the site to Vercel (production)
+        env:
+          VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID }}
+          VERCEL_PROJECT_ID: ${{ steps.up.outputs.marketing_project_id }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN_MARKETING || secrets.VERCEL_API_TOKEN }}
+          VERCEL_TELEMETRY_DISABLED: '1'
+        run: |
+          # Nitro's output is self-contained (no function maps files from the checkout), so it deploys from this fresh
+          # directory; --root-directory makes the project's root directory (apps/marketing, infra/src/app.ts) in it,
+          # empty, which the CLI requires under the cwd.
+          node "$TOOLKIT/site-deploy.mjs" prepare apps/marketing/.vercel/output "$RUNNER_TEMP/marketing" --root-directory apps/marketing
+          cd "$RUNNER_TEMP/marketing"
+          "$TOOLKIT/vercel/node_modules/.bin/vercel" deploy --prebuilt --prod --yes > "$RUNNER_TEMP/marketing-out"
+          node "$TOOLKIT/site-deploy.mjs" deployment-url "$RUNNER_TEMP/marketing-out"
+
+  smoke:
+    # Read-only: production is never signed in to or written by a smoke. Production is not behind Vercel protection,
+    # so the smoke holds no secret besides GITHUB_TOKEN and runs on Ubicloud.
+    needs: [gate, deploy]
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    steps:
+      - name: Checkout the gated commit
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - name: Set up pnpm, Node.js and the dependencies
+        uses: pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881 # @pebbletech/infra@0.12.0
+        with:
+          pulumi: false
+
+      - name: Install Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Read-only smoke production
+        env:
+          SMOKE_BASE_URL: ${{ needs.deploy.outputs.site_url }}
+          SMOKE_CMS_URL: ${{ needs.deploy.outputs.cms_url }}
+        run: pnpm smoke

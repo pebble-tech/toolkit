@@ -1,0 +1,2123 @@
+{
+  "base-site/ci.yml": {
+    "name": "CI",
+    "on": {
+      "push": {
+        "branches": [
+          "main"
+        ]
+      },
+      "pull_request": null
+    },
+    "concurrency": null,
+    "secrets-inherit": false,
+    "jobs": {
+      "verify": {
+        "if": [],
+        "runs-on": "ubicloud-standard-2",
+        "timeout-minutes": 30,
+        "environment": null,
+        "concurrency": null,
+        "permissions": {
+          "contents": "read"
+        },
+        "needs": [],
+        "outputs": null,
+        "services": {
+          "postgres": {
+            "image": "postgres:18",
+            "env": {
+              "POSTGRES_USER": "postgres",
+              "POSTGRES_PASSWORD": "postgres",
+              "POSTGRES_DB": "postgres"
+            },
+            "ports": [
+              "5432:5432"
+            ],
+            "options": "--health-cmd \"pg_isready -U postgres\" --health-interval 5s --health-timeout 5s --health-retries 10"
+          }
+        },
+        "env": {
+          "PG_ADMIN_URL": "postgresql://postgres:postgres@localhost:5432/postgres"
+        },
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@v6",
+            "with": {
+              "fetch-depth": 0
+            }
+          },
+          {
+            "name": "Install pnpm",
+            "uses": "pnpm/action-setup@v5",
+            "with": {
+              "run_install": false
+            }
+          },
+          {
+            "name": "Setup Node.js",
+            "uses": "actions/setup-node@v6",
+            "with": {
+              "node-version-file": ".node-version",
+              "cache": "pnpm"
+            }
+          },
+          {
+            "name": "Install dependencies",
+            "run": "pnpm install --frozen-lockfile"
+          },
+          {
+            "name": "Verify (lint, format, containment, typecheck, tests on Postgres)",
+            "run": "pnpm verify"
+          },
+          {
+            "name": "CMS migrations apply on top of main's and match the collections",
+            "env": {
+              "BASE_SHA": "${{ github.event.pull_request.base.sha || github.event.before }}"
+            },
+            "run": "if [ \"$BASE_SHA\" = 0000000000000000000000000000000000000000 ]; then\n  bash scripts/check-cms-migrations.sh\nelse\n  bash scripts/check-cms-migrations.sh \"$BASE_SHA\"\nfi\n"
+          },
+          {
+            "name": "Build (with the containment plugin and the deploy output check)",
+            "run": "PAYLOAD_SECRET=\"$(openssl rand -hex 32)\"\nexport PAYLOAD_SECRET\nexport DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres\nexport R2_BUCKET=ci R2_ACCOUNT_ID=ci R2_ACCESS_KEY_ID=ci R2_SECRET_ACCESS_KEY=ci\npnpm build\n"
+          }
+        ],
+        "secrets": []
+      },
+      "cms-build": {
+        "if": [],
+        "runs-on": "ubicloud-standard-2",
+        "timeout-minutes": 20,
+        "environment": null,
+        "concurrency": null,
+        "permissions": {
+          "contents": "read"
+        },
+        "needs": [],
+        "outputs": null,
+        "services": {
+          "postgres": {
+            "image": "postgres:18",
+            "env": {
+              "POSTGRES_USER": "postgres",
+              "POSTGRES_PASSWORD": "postgres",
+              "POSTGRES_DB": "postgres"
+            },
+            "ports": [
+              "5432:5432"
+            ],
+            "options": "--health-cmd \"pg_isready -U postgres\" --health-interval 5s --health-timeout 5s --health-retries 10"
+          }
+        },
+        "env": {},
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@v6"
+          },
+          {
+            "name": "Install pnpm",
+            "uses": "pnpm/action-setup@v5",
+            "with": {
+              "run_install": false
+            }
+          },
+          {
+            "name": "Setup Node.js",
+            "uses": "actions/setup-node@v6",
+            "with": {
+              "node-version-file": ".node-version",
+              "cache": "pnpm"
+            }
+          },
+          {
+            "name": "Install dependencies",
+            "run": "pnpm install --frozen-lockfile"
+          },
+          {
+            "name": "Build the CMS alone, from the clean checkout",
+            "working-directory": "apps/cms",
+            "run": "PAYLOAD_SECRET=\"$(openssl rand -hex 32)\"\nexport PAYLOAD_SECRET\nexport DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres\nexport R2_BUCKET=ci R2_ACCOUNT_ID=ci R2_ACCESS_KEY_ID=ci R2_SECRET_ACCESS_KEY=ci\npnpm build\n"
+          }
+        ],
+        "secrets": []
+      }
+    }
+  },
+  "base-site/deploy-staging.yml": {
+    "name": "Deploy staging",
+    "on": {
+      "push": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          "apps/cms/**",
+          "packages/content/**",
+          "infra/**",
+          "package.json",
+          "pnpm-lock.yaml",
+          "pnpm-workspace.yaml",
+          ".github/workflows/deploy-staging.yml"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "concurrency": null,
+    "secrets-inherit": false,
+    "jobs": {
+      "deploy": {
+        "if": [
+          "github.repository != 'pebble-tech/base-site'"
+        ],
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 45,
+        "environment": "staging",
+        "concurrency": {
+          "group": "pulumi-staging",
+          "cancel-in-progress": false,
+          "queue": "max"
+        },
+        "permissions": {
+          "contents": "read",
+          "id-token": "write"
+        },
+        "needs": [],
+        "outputs": null,
+        "services": null,
+        "env": {
+          "TOOLKIT": "${{ github.workspace }}/.toolkit/.github/site-deploy"
+        },
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
+          },
+          {
+            "name": "Set up pnpm, Node.js, the dependencies and the Pulumi CLI",
+            "uses": "pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881"
+          },
+          {
+            "name": "Build the infra program",
+            "run": "pnpm --dir infra build"
+          },
+          {
+            "name": "Assume the staging deploy role",
+            "uses": "aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd",
+            "with": {
+              "role-to-assume": "${{ secrets.AWS_DEPLOY_ROLE_ARN }}",
+              "aws-region": "ap-southeast-1"
+            }
+          },
+          {
+            "name": "Staging's owner URL, before up (nothing before the first deploy)",
+            "id": "before",
+            "env": {
+              "PULUMI_BACKEND_URL": "s3://pebble-stg-pulumi-state/basesite/staging?region=ap-southeast-1",
+              "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-stg-pulumi-staging?region=ap-southeast-1"
+            },
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra outputs staging --github-output --if-exists\n"
+          },
+          {
+            "name": "Migrate staging's CMS schema",
+            "if": "steps.before.outputs.database_owner_url != ''",
+            "env": {
+              "DATABASE_URL": "${{ steps.before.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.before.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:migrate"
+          },
+          {
+            "name": "Pulumi up (shared)",
+            "id": "shared",
+            "env": {
+              "PULUMI_BACKEND_URL": "s3://pebble-stg-pulumi-state/basesite/shared?region=ap-southeast-1",
+              "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-stg-pulumi-staging?region=ap-southeast-1",
+              "PEBBLE_INFRA_VALUES": "${{ toJSON(secrets) }}",
+              "VERCEL_TEAM_ID": "${{ vars.VERCEL_TEAM_ID }}"
+            },
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra up shared --entries dist/entries.js --clear-lock\n"
+          },
+          {
+            "name": "Pulumi up (staging)",
+            "id": "up",
+            "env": {
+              "PULUMI_BACKEND_URL": "s3://pebble-stg-pulumi-state/basesite/staging?region=ap-southeast-1",
+              "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-stg-pulumi-staging?region=ap-southeast-1",
+              "PEBBLE_INFRA_VALUES": "${{ toJSON(secrets) }}",
+              "VERCEL_TEAM_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}",
+              "VERCEL_PROTECTION_BYPASS_MARKETING": "${{ steps.shared.outputs.marketing_bypass_secret }}",
+              "VERCEL_PROTECTION_BYPASS_CMS": "${{ steps.shared.outputs.cms_bypass_secret }}"
+            },
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra up staging --entries dist/entries.js --clear-lock\n"
+          },
+          {
+            "name": "Migrate staging's new CMS schema (first deploy)",
+            "if": "steps.before.outputs.database_owner_url == ''",
+            "env": {
+              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:migrate"
+          },
+          {
+            "name": "Seed staging",
+            "env": {
+              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "CMS_PREVIEW_API_KEY": "${{ steps.up.outputs.preview_api_key }}",
+              "FIRST_ADMIN_EMAIL": "${{ vars.FIRST_ADMIN_EMAIL }}",
+              "FIRST_ADMIN_PASSWORD": "${{ secrets.FIRST_ADMIN_PASSWORD }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:seed"
+          },
+          {
+            "name": "Check out the toolkit's locked Vercel CLI and deploy script",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "with": {
+              "repository": "pebble-tech/toolkit",
+              "ref": "09a18608e88b37fda38038151fda0bcb41254881",
+              "path": ".toolkit",
+              "sparse-checkout": ".github/site-deploy",
+              "persist-credentials": false
+            }
+          },
+          {
+            "name": "Install the locked Vercel CLI with scripts off",
+            "run": "npm ci --ignore-scripts --no-audit --no-fund --prefix \"$TOOLKIT/vercel\"\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" --version | tail -n 1\n"
+          },
+          {
+            "name": "Build the CMS (Next.js) into .vercel/output",
+            "env": {
+              "ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "PROJECT_ID": "${{ steps.up.outputs.cms_project_id }}",
+              "VERCEL_TELEMETRY_DISABLED": "1",
+              "STAGE": "staging",
+              "CMS_URL": "${{ steps.up.outputs.cms_url }}",
+              "MARKETING_URL": "${{ steps.up.outputs.site_url }}",
+              "DATABASE_URL": "${{ steps.up.outputs.database_runtime_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}"
+            },
+            "run": "mkdir -p .vercel\njq -n --arg org \"$ORG_ID\" --arg project \"$PROJECT_ID\" \\\n  '{orgId: $org, projectId: $project, settings: {framework: \"nextjs\", rootDirectory: \"apps/cms\", nodeVersion: \"24.x\"}}' \\\n  > .vercel/project.json\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" build --target=staging --yes\n"
+          },
+          {
+            "name": "Deploy the CMS to Vercel (staging)",
+            "id": "cms",
+            "env": {
+              "VERCEL_ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "VERCEL_PROJECT_ID": "${{ steps.up.outputs.cms_project_id }}",
+              "VERCEL_TOKEN": "${{ secrets.VERCEL_TOKEN_CMS || secrets.VERCEL_API_TOKEN }}",
+              "VERCEL_TELEMETRY_DISABLED": "1"
+            },
+            "run": "\"$TOOLKIT/vercel/node_modules/.bin/vercel\" deploy --prebuilt --environment=staging --yes > \"$RUNNER_TEMP/cms-out\"\nnode \"$TOOLKIT/site-deploy.mjs\" deployment-url \"$RUNNER_TEMP/cms-out\"\n"
+          }
+        ],
+        "secrets": [
+          "AWS_DEPLOY_ROLE_ARN",
+          "FIRST_ADMIN_PASSWORD",
+          "PG_ADMIN_URL",
+          "R2_ACCESS_KEY_ID",
+          "R2_SECRET_ACCESS_KEY",
+          "SLACK_POSTCARD_WEBHOOK_URL_STAGING",
+          "VERCEL_API_TOKEN",
+          "VERCEL_TOKEN_CMS",
+          "VERCEL_TOKEN_MARKETING"
+        ]
+      }
+    }
+  },
+  "base-site/deploy-production.yml": {
+    "name": "Deploy production",
+    "on": {
+      "release": {
+        "types": [
+          "published"
+        ]
+      }
+    },
+    "concurrency": {
+      "group": "deploy-production",
+      "cancel-in-progress": false,
+      "queue": "max"
+    },
+    "secrets-inherit": false,
+    "jobs": {
+      "gate": {
+        "if": [
+          "github.repository != 'pebble-tech/base-site'"
+        ],
+        "runs-on": "ubicloud-standard-2",
+        "timeout-minutes": 5,
+        "environment": null,
+        "concurrency": null,
+        "permissions": {
+          "actions": "read",
+          "contents": "read"
+        },
+        "needs": [],
+        "outputs": {
+          "sha": "${{ steps.ci.outputs.sha }}"
+        },
+        "services": null,
+        "env": {
+          "TOOLKIT": "${{ github.workspace }}/.toolkit/.github/site-deploy"
+        },
+        "steps": [
+          {
+            "name": "Refuse unless the commit is on main and CI passed there",
+            "id": "ci",
+            "env": {
+              "GH_TOKEN": "${{ github.token }}",
+              "REF": "${{ github.sha }}",
+              "MAIN": "${{ github.event.repository.default_branch }}"
+            },
+            "run": "gh --version | head -n 1\nsha=\"$(gh api \"repos/$GITHUB_REPOSITORY/commits/$REF\" --jq .sha)\"\nstatus=\"$(gh api \"repos/$GITHUB_REPOSITORY/compare/$MAIN...$sha\" --jq .status)\"\nif [ \"$status\" != behind ] && [ \"$status\" != identical ]; then\n  echo \"::error title=Not released::$sha is not on $MAIN ($status). Release a commit of $MAIN.\"\n  exit 1\nfi\ngreen=\"$(gh api \"repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&branch=$MAIN&status=success&per_page=1\" --jq .total_count)\"\nif [ \"$green\" = 0 ]; then\n  echo \"::error title=Not released::CI has no successful push run on $MAIN for $sha.\"\n  exit 1\nfi\necho \"sha=$sha\" >> \"$GITHUB_OUTPUT\"\n"
+          }
+        ],
+        "secrets": []
+      },
+      "deploy": {
+        "if": [],
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 45,
+        "environment": "production",
+        "concurrency": {
+          "group": "pulumi-prod",
+          "cancel-in-progress": false,
+          "queue": "max"
+        },
+        "permissions": {
+          "contents": "read",
+          "id-token": "write"
+        },
+        "needs": [
+          "gate"
+        ],
+        "outputs": {
+          "site_url": "${{ steps.up.outputs.site_url }}",
+          "cms_url": "${{ steps.up.outputs.cms_url }}"
+        },
+        "services": null,
+        "env": {
+          "TOOLKIT": "${{ github.workspace }}/.toolkit/.github/site-deploy",
+          "PULUMI_BACKEND_URL": "s3://pebble-prd-pulumi-state/basesite/prod?region=ap-southeast-1",
+          "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-prd-pulumi-prod?region=ap-southeast-1"
+        },
+        "steps": [
+          {
+            "name": "Checkout the gated commit",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "with": {
+              "ref": "${{ needs.gate.outputs.sha }}"
+            }
+          },
+          {
+            "name": "Set up pnpm, Node.js, the dependencies and the Pulumi CLI",
+            "uses": "pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881"
+          },
+          {
+            "name": "Build the infra program",
+            "run": "pnpm --dir infra build"
+          },
+          {
+            "name": "Assume the prod deploy role",
+            "uses": "aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd",
+            "with": {
+              "role-to-assume": "${{ secrets.AWS_DEPLOY_ROLE_ARN }}",
+              "aws-region": "ap-southeast-1"
+            }
+          },
+          {
+            "name": "Prod's owner URL, before up (nothing before the first release)",
+            "id": "before",
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra outputs prod --github-output --if-exists\n"
+          },
+          {
+            "name": "Migrate prod's CMS schema",
+            "if": "steps.before.outputs.database_owner_url != ''",
+            "env": {
+              "DATABASE_URL": "${{ steps.before.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.before.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:migrate"
+          },
+          {
+            "name": "Pulumi up (prod)",
+            "id": "up",
+            "env": {
+              "PEBBLE_INFRA_VALUES": "${{ toJSON(secrets) }}",
+              "VERCEL_TEAM_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}"
+            },
+            "run": "pnpm --dir infra exec pebble-infra up prod --entries dist/entries.js --clear-lock"
+          },
+          {
+            "name": "Migrate prod's new CMS schema (first release)",
+            "if": "steps.before.outputs.database_owner_url == ''",
+            "env": {
+              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:migrate"
+          },
+          {
+            "name": "Seed prod",
+            "env": {
+              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "CMS_PREVIEW_API_KEY": "${{ steps.up.outputs.preview_api_key }}",
+              "FIRST_ADMIN_EMAIL": "${{ vars.FIRST_ADMIN_EMAIL }}",
+              "FIRST_ADMIN_PASSWORD": "${{ secrets.FIRST_ADMIN_PASSWORD }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:seed"
+          },
+          {
+            "name": "Check out the toolkit's locked Vercel CLI and deploy script",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "with": {
+              "repository": "pebble-tech/toolkit",
+              "ref": "09a18608e88b37fda38038151fda0bcb41254881",
+              "path": ".toolkit",
+              "sparse-checkout": ".github/site-deploy",
+              "persist-credentials": false
+            }
+          },
+          {
+            "name": "Install the locked Vercel CLI with scripts off",
+            "run": "npm ci --ignore-scripts --no-audit --no-fund --prefix \"$TOOLKIT/vercel\"\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" --version | tail -n 1\n"
+          },
+          {
+            "name": "Build the CMS (Next.js) into .vercel/output",
+            "env": {
+              "ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "PROJECT_ID": "${{ steps.up.outputs.cms_project_id }}",
+              "VERCEL_TELEMETRY_DISABLED": "1",
+              "STAGE": "prod",
+              "CMS_URL": "${{ steps.up.outputs.cms_url }}",
+              "MARKETING_URL": "${{ steps.up.outputs.site_url }}",
+              "DATABASE_URL": "${{ steps.up.outputs.database_runtime_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}"
+            },
+            "run": "mkdir -p .vercel\njq -n --arg org \"$ORG_ID\" --arg project \"$PROJECT_ID\" \\\n  '{orgId: $org, projectId: $project, settings: {framework: \"nextjs\", rootDirectory: \"apps/cms\", nodeVersion: \"24.x\"}}' \\\n  > .vercel/project.json\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" build --prod --yes\n"
+          },
+          {
+            "name": "Deploy the CMS to Vercel (production)",
+            "env": {
+              "VERCEL_ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "VERCEL_PROJECT_ID": "${{ steps.up.outputs.cms_project_id }}",
+              "VERCEL_TOKEN": "${{ secrets.VERCEL_TOKEN_CMS || secrets.VERCEL_API_TOKEN }}",
+              "VERCEL_TELEMETRY_DISABLED": "1"
+            },
+            "run": "\"$TOOLKIT/vercel/node_modules/.bin/vercel\" deploy --prebuilt --prod --yes > \"$RUNNER_TEMP/cms-out\"\nnode \"$TOOLKIT/site-deploy.mjs\" deployment-url \"$RUNNER_TEMP/cms-out\"\n"
+          },
+          {
+            "name": "Build the site into apps/marketing/.vercel/output",
+            "run": "pnpm --filter @site/marketing build"
+          },
+          {
+            "name": "Deploy the site to Vercel (production)",
+            "env": {
+              "VERCEL_ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "VERCEL_PROJECT_ID": "${{ steps.up.outputs.marketing_project_id }}",
+              "VERCEL_TOKEN": "${{ secrets.VERCEL_TOKEN_MARKETING || secrets.VERCEL_API_TOKEN }}",
+              "VERCEL_TELEMETRY_DISABLED": "1"
+            },
+            "run": "# Nitro's output is self-contained (no function maps files from the checkout), so it deploys from this fresh\n# directory; --root-directory makes the project's root directory (apps/marketing, infra/src/app.ts) in it,\n# empty, which the CLI requires under the cwd.\nnode \"$TOOLKIT/site-deploy.mjs\" prepare apps/marketing/.vercel/output \"$RUNNER_TEMP/marketing\" --root-directory apps/marketing\ncd \"$RUNNER_TEMP/marketing\"\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" deploy --prebuilt --prod --yes > \"$RUNNER_TEMP/marketing-out\"\nnode \"$TOOLKIT/site-deploy.mjs\" deployment-url \"$RUNNER_TEMP/marketing-out\"\n"
+          }
+        ],
+        "secrets": [
+          "AWS_DEPLOY_ROLE_ARN",
+          "FIRST_ADMIN_PASSWORD",
+          "PG_ADMIN_URL",
+          "R2_ACCESS_KEY_ID",
+          "R2_SECRET_ACCESS_KEY",
+          "SLACK_POSTCARD_WEBHOOK_URL",
+          "VERCEL_API_TOKEN",
+          "VERCEL_TOKEN_CMS",
+          "VERCEL_TOKEN_MARKETING"
+        ]
+      },
+      "smoke": {
+        "if": [],
+        "runs-on": "ubicloud-standard-2",
+        "timeout-minutes": 15,
+        "environment": null,
+        "concurrency": null,
+        "permissions": {
+          "contents": "read"
+        },
+        "needs": [
+          "gate",
+          "deploy"
+        ],
+        "outputs": null,
+        "services": null,
+        "env": {
+          "TOOLKIT": "${{ github.workspace }}/.toolkit/.github/site-deploy"
+        },
+        "steps": [
+          {
+            "name": "Checkout the gated commit",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "with": {
+              "ref": "${{ needs.gate.outputs.sha }}"
+            }
+          },
+          {
+            "name": "Set up pnpm, Node.js and the dependencies",
+            "uses": "pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881",
+            "with": {
+              "pulumi": false
+            }
+          },
+          {
+            "name": "Install Chromium",
+            "run": "pnpm exec playwright install --with-deps chromium"
+          },
+          {
+            "name": "Read-only smoke production",
+            "env": {
+              "SMOKE_BASE_URL": "${{ needs.deploy.outputs.site_url }}",
+              "SMOKE_CMS_URL": "${{ needs.deploy.outputs.cms_url }}"
+            },
+            "run": "pnpm smoke"
+          }
+        ],
+        "secrets": []
+      }
+    }
+  },
+  "base-site/preview-production.yml": {
+    "name": "Preview production",
+    "on": {
+      "workflow_dispatch": null
+    },
+    "concurrency": null,
+    "secrets-inherit": false,
+    "jobs": {
+      "preview": {
+        "if": [
+          "github.repository != 'pebble-tech/base-site' && github.ref == 'refs/heads/main'"
+        ],
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 20,
+        "environment": "production",
+        "concurrency": {
+          "group": "pulumi-prod",
+          "cancel-in-progress": false,
+          "queue": "max"
+        },
+        "permissions": {
+          "contents": "read",
+          "id-token": "write"
+        },
+        "needs": [],
+        "outputs": null,
+        "services": null,
+        "env": {
+          "PULUMI_BACKEND_URL": "s3://pebble-prd-pulumi-state/basesite/prod?region=ap-southeast-1",
+          "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-prd-pulumi-prod?region=ap-southeast-1"
+        },
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
+          },
+          {
+            "name": "Set up pnpm, Node.js, the dependencies and the Pulumi CLI",
+            "uses": "pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881"
+          },
+          {
+            "name": "Build the infra program",
+            "run": "pnpm --dir infra build"
+          },
+          {
+            "name": "Assume the prod deploy role",
+            "uses": "aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd",
+            "with": {
+              "role-to-assume": "${{ secrets.AWS_DEPLOY_ROLE_ARN }}",
+              "aws-region": "ap-southeast-1"
+            }
+          },
+          {
+            "name": "Pulumi preview (prod)",
+            "env": {
+              "PEBBLE_INFRA_VALUES": "${{ toJSON(secrets) }}",
+              "VERCEL_TEAM_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}"
+            },
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra preview prod --entries dist/entries.js --summary\n"
+          }
+        ],
+        "secrets": [
+          "AWS_DEPLOY_ROLE_ARN",
+          "PG_ADMIN_URL",
+          "R2_ACCESS_KEY_ID",
+          "R2_SECRET_ACCESS_KEY",
+          "SLACK_POSTCARD_WEBHOOK_URL",
+          "VERCEL_API_TOKEN",
+          "VERCEL_TOKEN_CMS",
+          "VERCEL_TOKEN_MARKETING"
+        ]
+      }
+    }
+  },
+  "bfa-web/ci.yml": {
+    "name": "CI",
+    "on": {
+      "push": {
+        "branches": [
+          "main"
+        ]
+      },
+      "pull_request": null
+    },
+    "concurrency": null,
+    "secrets-inherit": false,
+    "jobs": {
+      "verify": {
+        "if": [],
+        "runs-on": "ubicloud-standard-2",
+        "timeout-minutes": 30,
+        "environment": null,
+        "concurrency": null,
+        "permissions": {
+          "contents": "read"
+        },
+        "needs": [],
+        "outputs": null,
+        "services": {
+          "postgres": {
+            "image": "postgres:18",
+            "env": {
+              "POSTGRES_USER": "postgres",
+              "POSTGRES_PASSWORD": "postgres",
+              "POSTGRES_DB": "postgres"
+            },
+            "ports": [
+              "5432:5432"
+            ],
+            "options": "--health-cmd \"pg_isready -U postgres\" --health-interval 5s --health-timeout 5s --health-retries 10"
+          }
+        },
+        "env": {
+          "PG_ADMIN_URL": "postgresql://postgres:postgres@localhost:5432/postgres"
+        },
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@v6",
+            "with": {
+              "fetch-depth": 0
+            }
+          },
+          {
+            "name": "Install pnpm",
+            "uses": "pnpm/action-setup@v5",
+            "with": {
+              "run_install": false
+            }
+          },
+          {
+            "name": "Setup Node.js",
+            "uses": "actions/setup-node@v6",
+            "with": {
+              "node-version-file": ".node-version",
+              "cache": "pnpm"
+            }
+          },
+          {
+            "name": "Install dependencies",
+            "run": "pnpm install --frozen-lockfile"
+          },
+          {
+            "name": "Install Chromium for the browser tests",
+            "run": "pnpm exec playwright install --with-deps chromium"
+          },
+          {
+            "name": "Verify (lint, format, containment, typecheck, tests on Postgres)",
+            "run": "pnpm verify"
+          },
+          {
+            "name": "CMS migrations apply on top of main's and match the collections",
+            "env": {
+              "BASE_SHA": "${{ github.event.pull_request.base.sha || github.event.before }}"
+            },
+            "run": "if [ \"$BASE_SHA\" = 0000000000000000000000000000000000000000 ]; then\n  bash scripts/check-cms-migrations.sh\nelse\n  bash scripts/check-cms-migrations.sh \"$BASE_SHA\"\nfi\n"
+          },
+          {
+            "name": "Build (with the containment plugin and the deploy output check)",
+            "run": "PAYLOAD_SECRET=\"$(openssl rand -hex 32)\"\nexport PAYLOAD_SECRET\nexport DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres\nexport R2_BUCKET=ci R2_ACCOUNT_ID=ci R2_ACCESS_KEY_ID=ci R2_SECRET_ACCESS_KEY=ci\npnpm build\n"
+          }
+        ],
+        "secrets": []
+      },
+      "cms-build": {
+        "if": [],
+        "runs-on": "ubicloud-standard-2",
+        "timeout-minutes": 20,
+        "environment": null,
+        "concurrency": null,
+        "permissions": {
+          "contents": "read"
+        },
+        "needs": [],
+        "outputs": null,
+        "services": {
+          "postgres": {
+            "image": "postgres:18",
+            "env": {
+              "POSTGRES_USER": "postgres",
+              "POSTGRES_PASSWORD": "postgres",
+              "POSTGRES_DB": "postgres"
+            },
+            "ports": [
+              "5432:5432"
+            ],
+            "options": "--health-cmd \"pg_isready -U postgres\" --health-interval 5s --health-timeout 5s --health-retries 10"
+          }
+        },
+        "env": {},
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@v6"
+          },
+          {
+            "name": "Install pnpm",
+            "uses": "pnpm/action-setup@v5",
+            "with": {
+              "run_install": false
+            }
+          },
+          {
+            "name": "Setup Node.js",
+            "uses": "actions/setup-node@v6",
+            "with": {
+              "node-version-file": ".node-version",
+              "cache": "pnpm"
+            }
+          },
+          {
+            "name": "Install dependencies",
+            "run": "pnpm install --frozen-lockfile"
+          },
+          {
+            "name": "Build the CMS alone, from the clean checkout",
+            "working-directory": "apps/cms",
+            "run": "PAYLOAD_SECRET=\"$(openssl rand -hex 32)\"\nexport PAYLOAD_SECRET\nexport DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres\nexport R2_BUCKET=ci R2_ACCOUNT_ID=ci R2_ACCESS_KEY_ID=ci R2_SECRET_ACCESS_KEY=ci\npnpm build\n"
+          }
+        ],
+        "secrets": []
+      }
+    }
+  },
+  "bfa-web/deploy-staging.yml": {
+    "name": "Deploy staging",
+    "on": {
+      "push": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          "apps/cms/**",
+          "packages/content/**",
+          "infra/**",
+          "package.json",
+          "pnpm-lock.yaml",
+          "pnpm-workspace.yaml",
+          ".github/workflows/deploy-staging.yml"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "concurrency": null,
+    "secrets-inherit": false,
+    "jobs": {
+      "deploy": {
+        "if": [
+          "github.repository != 'pebble-tech/base-site'"
+        ],
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 45,
+        "environment": "staging",
+        "concurrency": {
+          "group": "pulumi-staging",
+          "cancel-in-progress": false,
+          "queue": "max"
+        },
+        "permissions": {
+          "contents": "read",
+          "id-token": "write"
+        },
+        "needs": [],
+        "outputs": null,
+        "services": null,
+        "env": {
+          "TOOLKIT": "${{ github.workspace }}/.toolkit/.github/site-deploy"
+        },
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
+          },
+          {
+            "name": "Set up pnpm, Node.js, the dependencies and the Pulumi CLI",
+            "uses": "pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881"
+          },
+          {
+            "name": "Build the infra program",
+            "run": "pnpm --dir infra build"
+          },
+          {
+            "name": "Assume the staging deploy role",
+            "uses": "aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd",
+            "with": {
+              "role-to-assume": "${{ secrets.AWS_DEPLOY_ROLE_ARN }}",
+              "aws-region": "ap-southeast-1"
+            }
+          },
+          {
+            "name": "Staging's owner URL, before up (nothing before the first deploy)",
+            "id": "before",
+            "env": {
+              "PULUMI_BACKEND_URL": "s3://pebble-stg-pulumi-state/bfa/staging?region=ap-southeast-1",
+              "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-stg-pulumi-staging?region=ap-southeast-1"
+            },
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra outputs staging --github-output --if-exists\n"
+          },
+          {
+            "name": "Migrate staging's CMS schema",
+            "if": "steps.before.outputs.database_owner_url != ''",
+            "env": {
+              "DATABASE_URL": "${{ steps.before.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.before.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:migrate"
+          },
+          {
+            "name": "Pulumi up (shared)",
+            "id": "shared",
+            "env": {
+              "PULUMI_BACKEND_URL": "s3://pebble-stg-pulumi-state/bfa/shared?region=ap-southeast-1",
+              "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-stg-pulumi-staging?region=ap-southeast-1",
+              "PEBBLE_INFRA_VALUES": "${{ toJSON(secrets) }}",
+              "VERCEL_TEAM_ID": "${{ vars.VERCEL_TEAM_ID }}"
+            },
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra up shared --entries dist/entries.js --clear-lock\n"
+          },
+          {
+            "name": "Pulumi up (staging)",
+            "id": "up",
+            "env": {
+              "PULUMI_BACKEND_URL": "s3://pebble-stg-pulumi-state/bfa/staging?region=ap-southeast-1",
+              "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-stg-pulumi-staging?region=ap-southeast-1",
+              "PEBBLE_INFRA_VALUES": "${{ toJSON(secrets) }}",
+              "VERCEL_TEAM_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}",
+              "VERCEL_PROTECTION_BYPASS_MARKETING": "${{ steps.shared.outputs.marketing_bypass_secret }}",
+              "VERCEL_PROTECTION_BYPASS_CMS": "${{ steps.shared.outputs.cms_bypass_secret }}"
+            },
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra up staging --entries dist/entries.js --clear-lock\n"
+          },
+          {
+            "name": "Migrate staging's new CMS schema (first deploy)",
+            "if": "steps.before.outputs.database_owner_url == ''",
+            "env": {
+              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:migrate"
+          },
+          {
+            "name": "Seed staging",
+            "env": {
+              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "CMS_PREVIEW_API_KEY": "${{ steps.up.outputs.preview_api_key }}",
+              "FIRST_ADMIN_EMAIL": "${{ vars.FIRST_ADMIN_EMAIL }}",
+              "FIRST_ADMIN_PASSWORD": "${{ secrets.FIRST_ADMIN_PASSWORD }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:seed"
+          },
+          {
+            "name": "Check out the toolkit's locked Vercel CLI and deploy script",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "with": {
+              "repository": "pebble-tech/toolkit",
+              "ref": "09a18608e88b37fda38038151fda0bcb41254881",
+              "path": ".toolkit",
+              "sparse-checkout": ".github/site-deploy",
+              "persist-credentials": false
+            }
+          },
+          {
+            "name": "Install the locked Vercel CLI with scripts off",
+            "run": "npm ci --ignore-scripts --no-audit --no-fund --prefix \"$TOOLKIT/vercel\"\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" --version | tail -n 1\n"
+          },
+          {
+            "name": "Build the CMS (Next.js) into .vercel/output",
+            "env": {
+              "ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "PROJECT_ID": "${{ steps.up.outputs.cms_project_id }}",
+              "VERCEL_TELEMETRY_DISABLED": "1",
+              "STAGE": "staging",
+              "CMS_URL": "${{ steps.up.outputs.cms_url }}",
+              "MARKETING_URL": "${{ steps.up.outputs.site_url }}",
+              "DATABASE_URL": "${{ steps.up.outputs.database_runtime_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}"
+            },
+            "run": "mkdir -p .vercel\njq -n --arg org \"$ORG_ID\" --arg project \"$PROJECT_ID\" \\\n  '{orgId: $org, projectId: $project, settings: {framework: \"nextjs\", rootDirectory: \"apps/cms\", nodeVersion: \"24.x\"}}' \\\n  > .vercel/project.json\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" build --target=staging --yes\n"
+          },
+          {
+            "name": "Deploy the CMS to Vercel (staging)",
+            "id": "cms",
+            "env": {
+              "VERCEL_ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "VERCEL_PROJECT_ID": "${{ steps.up.outputs.cms_project_id }}",
+              "VERCEL_TOKEN": "${{ secrets.VERCEL_TOKEN_CMS || secrets.VERCEL_API_TOKEN }}",
+              "VERCEL_TELEMETRY_DISABLED": "1"
+            },
+            "run": "\"$TOOLKIT/vercel/node_modules/.bin/vercel\" deploy --prebuilt --environment=staging --yes > \"$RUNNER_TEMP/cms-out\"\nnode \"$TOOLKIT/site-deploy.mjs\" deployment-url \"$RUNNER_TEMP/cms-out\"\n"
+          }
+        ],
+        "secrets": [
+          "AWS_DEPLOY_ROLE_ARN",
+          "FIRST_ADMIN_PASSWORD",
+          "PG_ADMIN_URL",
+          "R2_ACCESS_KEY_ID",
+          "R2_SECRET_ACCESS_KEY",
+          "SLACK_POSTCARD_WEBHOOK_URL_STAGING",
+          "VERCEL_API_TOKEN",
+          "VERCEL_TOKEN_CMS",
+          "VERCEL_TOKEN_MARKETING"
+        ]
+      }
+    }
+  },
+  "bfa-web/deploy-production.yml": {
+    "name": "Deploy production",
+    "on": {
+      "release": {
+        "types": [
+          "published"
+        ]
+      }
+    },
+    "concurrency": {
+      "group": "deploy-production",
+      "cancel-in-progress": false,
+      "queue": "max"
+    },
+    "secrets-inherit": false,
+    "jobs": {
+      "gate": {
+        "if": [
+          "github.repository != 'pebble-tech/base-site'"
+        ],
+        "runs-on": "ubicloud-standard-2",
+        "timeout-minutes": 5,
+        "environment": null,
+        "concurrency": null,
+        "permissions": {
+          "actions": "read",
+          "contents": "read"
+        },
+        "needs": [],
+        "outputs": {
+          "sha": "${{ steps.ci.outputs.sha }}"
+        },
+        "services": null,
+        "env": {
+          "TOOLKIT": "${{ github.workspace }}/.toolkit/.github/site-deploy"
+        },
+        "steps": [
+          {
+            "name": "Refuse unless the commit is on main and CI passed there",
+            "id": "ci",
+            "env": {
+              "GH_TOKEN": "${{ github.token }}",
+              "REF": "${{ github.sha }}",
+              "MAIN": "${{ github.event.repository.default_branch }}"
+            },
+            "run": "gh --version | head -n 1\nsha=\"$(gh api \"repos/$GITHUB_REPOSITORY/commits/$REF\" --jq .sha)\"\nstatus=\"$(gh api \"repos/$GITHUB_REPOSITORY/compare/$MAIN...$sha\" --jq .status)\"\nif [ \"$status\" != behind ] && [ \"$status\" != identical ]; then\n  echo \"::error title=Not released::$sha is not on $MAIN ($status). Release a commit of $MAIN.\"\n  exit 1\nfi\ngreen=\"$(gh api \"repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&branch=$MAIN&status=success&per_page=1\" --jq .total_count)\"\nif [ \"$green\" = 0 ]; then\n  echo \"::error title=Not released::CI has no successful push run on $MAIN for $sha.\"\n  exit 1\nfi\necho \"sha=$sha\" >> \"$GITHUB_OUTPUT\"\n"
+          }
+        ],
+        "secrets": []
+      },
+      "deploy": {
+        "if": [],
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 45,
+        "environment": "production",
+        "concurrency": {
+          "group": "pulumi-prod",
+          "cancel-in-progress": false,
+          "queue": "max"
+        },
+        "permissions": {
+          "contents": "read",
+          "id-token": "write"
+        },
+        "needs": [
+          "gate"
+        ],
+        "outputs": {
+          "site_url": "${{ steps.up.outputs.site_url }}",
+          "cms_url": "${{ steps.up.outputs.cms_url }}"
+        },
+        "services": null,
+        "env": {
+          "TOOLKIT": "${{ github.workspace }}/.toolkit/.github/site-deploy",
+          "PULUMI_BACKEND_URL": "s3://pebble-prd-pulumi-state/bfa/prod?region=ap-southeast-1",
+          "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-prd-pulumi-prod?region=ap-southeast-1"
+        },
+        "steps": [
+          {
+            "name": "Checkout the gated commit",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "with": {
+              "ref": "${{ needs.gate.outputs.sha }}"
+            }
+          },
+          {
+            "name": "Set up pnpm, Node.js, the dependencies and the Pulumi CLI",
+            "uses": "pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881"
+          },
+          {
+            "name": "Build the infra program",
+            "run": "pnpm --dir infra build"
+          },
+          {
+            "name": "Assume the prod deploy role",
+            "uses": "aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd",
+            "with": {
+              "role-to-assume": "${{ secrets.AWS_DEPLOY_ROLE_ARN }}",
+              "aws-region": "ap-southeast-1"
+            }
+          },
+          {
+            "name": "Prod's owner URL, before up (nothing before the first release)",
+            "id": "before",
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra outputs prod --github-output --if-exists\n"
+          },
+          {
+            "name": "Migrate prod's CMS schema",
+            "if": "steps.before.outputs.database_owner_url != ''",
+            "env": {
+              "DATABASE_URL": "${{ steps.before.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.before.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:migrate"
+          },
+          {
+            "name": "Pulumi up (prod)",
+            "id": "up",
+            "env": {
+              "PEBBLE_INFRA_VALUES": "${{ toJSON(secrets) }}",
+              "VERCEL_TEAM_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}"
+            },
+            "run": "pnpm --dir infra exec pebble-infra up prod --entries dist/entries.js --clear-lock"
+          },
+          {
+            "name": "Migrate prod's new CMS schema (first release)",
+            "if": "steps.before.outputs.database_owner_url == ''",
+            "env": {
+              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:migrate"
+          },
+          {
+            "name": "Seed prod",
+            "env": {
+              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "CMS_PREVIEW_API_KEY": "${{ steps.up.outputs.preview_api_key }}",
+              "FIRST_ADMIN_EMAIL": "${{ vars.FIRST_ADMIN_EMAIL }}",
+              "FIRST_ADMIN_PASSWORD": "${{ secrets.FIRST_ADMIN_PASSWORD }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:seed"
+          },
+          {
+            "name": "Check out the toolkit's locked Vercel CLI and deploy script",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "with": {
+              "repository": "pebble-tech/toolkit",
+              "ref": "09a18608e88b37fda38038151fda0bcb41254881",
+              "path": ".toolkit",
+              "sparse-checkout": ".github/site-deploy",
+              "persist-credentials": false
+            }
+          },
+          {
+            "name": "Install the locked Vercel CLI with scripts off",
+            "run": "npm ci --ignore-scripts --no-audit --no-fund --prefix \"$TOOLKIT/vercel\"\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" --version | tail -n 1\n"
+          },
+          {
+            "name": "Build the CMS (Next.js) into .vercel/output",
+            "env": {
+              "ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "PROJECT_ID": "${{ steps.up.outputs.cms_project_id }}",
+              "VERCEL_TELEMETRY_DISABLED": "1",
+              "STAGE": "prod",
+              "CMS_URL": "${{ steps.up.outputs.cms_url }}",
+              "MARKETING_URL": "${{ steps.up.outputs.site_url }}",
+              "DATABASE_URL": "${{ steps.up.outputs.database_runtime_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}"
+            },
+            "run": "mkdir -p .vercel\njq -n --arg org \"$ORG_ID\" --arg project \"$PROJECT_ID\" \\\n  '{orgId: $org, projectId: $project, settings: {framework: \"nextjs\", rootDirectory: \"apps/cms\", nodeVersion: \"24.x\"}}' \\\n  > .vercel/project.json\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" build --prod --yes\n"
+          },
+          {
+            "name": "Deploy the CMS to Vercel (production)",
+            "env": {
+              "VERCEL_ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "VERCEL_PROJECT_ID": "${{ steps.up.outputs.cms_project_id }}",
+              "VERCEL_TOKEN": "${{ secrets.VERCEL_TOKEN_CMS || secrets.VERCEL_API_TOKEN }}",
+              "VERCEL_TELEMETRY_DISABLED": "1"
+            },
+            "run": "\"$TOOLKIT/vercel/node_modules/.bin/vercel\" deploy --prebuilt --prod --yes > \"$RUNNER_TEMP/cms-out\"\nnode \"$TOOLKIT/site-deploy.mjs\" deployment-url \"$RUNNER_TEMP/cms-out\"\n"
+          },
+          {
+            "name": "Build the site into apps/marketing/.vercel/output",
+            "run": "pnpm --filter @site/marketing build"
+          },
+          {
+            "name": "Deploy the site to Vercel (production)",
+            "env": {
+              "VERCEL_ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "VERCEL_PROJECT_ID": "${{ steps.up.outputs.marketing_project_id }}",
+              "VERCEL_TOKEN": "${{ secrets.VERCEL_TOKEN_MARKETING || secrets.VERCEL_API_TOKEN }}",
+              "VERCEL_TELEMETRY_DISABLED": "1"
+            },
+            "run": "# Nitro's output is self-contained (no function maps files from the checkout), so it deploys from this fresh\n# directory; --root-directory makes the project's root directory (apps/marketing, infra/src/app.ts) in it,\n# empty, which the CLI requires under the cwd.\nnode \"$TOOLKIT/site-deploy.mjs\" prepare apps/marketing/.vercel/output \"$RUNNER_TEMP/marketing\" --root-directory apps/marketing\ncd \"$RUNNER_TEMP/marketing\"\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" deploy --prebuilt --prod --yes > \"$RUNNER_TEMP/marketing-out\"\nnode \"$TOOLKIT/site-deploy.mjs\" deployment-url \"$RUNNER_TEMP/marketing-out\"\n"
+          }
+        ],
+        "secrets": [
+          "AWS_DEPLOY_ROLE_ARN",
+          "FIRST_ADMIN_PASSWORD",
+          "PG_ADMIN_URL",
+          "R2_ACCESS_KEY_ID",
+          "R2_SECRET_ACCESS_KEY",
+          "SLACK_POSTCARD_WEBHOOK_URL",
+          "VERCEL_API_TOKEN",
+          "VERCEL_TOKEN_CMS",
+          "VERCEL_TOKEN_MARKETING"
+        ]
+      },
+      "smoke": {
+        "if": [],
+        "runs-on": "ubicloud-standard-2",
+        "timeout-minutes": 15,
+        "environment": null,
+        "concurrency": null,
+        "permissions": {
+          "contents": "read"
+        },
+        "needs": [
+          "gate",
+          "deploy"
+        ],
+        "outputs": null,
+        "services": null,
+        "env": {
+          "TOOLKIT": "${{ github.workspace }}/.toolkit/.github/site-deploy"
+        },
+        "steps": [
+          {
+            "name": "Checkout the gated commit",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "with": {
+              "ref": "${{ needs.gate.outputs.sha }}"
+            }
+          },
+          {
+            "name": "Set up pnpm, Node.js and the dependencies",
+            "uses": "pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881",
+            "with": {
+              "pulumi": false
+            }
+          },
+          {
+            "name": "Install Chromium",
+            "run": "pnpm exec playwright install --with-deps chromium"
+          },
+          {
+            "name": "Read-only smoke production",
+            "env": {
+              "SMOKE_BASE_URL": "${{ needs.deploy.outputs.site_url }}",
+              "SMOKE_CMS_URL": "${{ needs.deploy.outputs.cms_url }}"
+            },
+            "run": "pnpm smoke"
+          }
+        ],
+        "secrets": []
+      }
+    }
+  },
+  "bfa-web/preview-production.yml": {
+    "name": "Preview production",
+    "on": {
+      "workflow_dispatch": null
+    },
+    "concurrency": null,
+    "secrets-inherit": false,
+    "jobs": {
+      "preview": {
+        "if": [
+          "github.repository != 'pebble-tech/base-site' && github.ref == 'refs/heads/main'"
+        ],
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 20,
+        "environment": "production",
+        "concurrency": {
+          "group": "pulumi-prod",
+          "cancel-in-progress": false,
+          "queue": "max"
+        },
+        "permissions": {
+          "contents": "read",
+          "id-token": "write"
+        },
+        "needs": [],
+        "outputs": null,
+        "services": null,
+        "env": {
+          "PULUMI_BACKEND_URL": "s3://pebble-prd-pulumi-state/bfa/prod?region=ap-southeast-1",
+          "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-prd-pulumi-prod?region=ap-southeast-1"
+        },
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
+          },
+          {
+            "name": "Set up pnpm, Node.js, the dependencies and the Pulumi CLI",
+            "uses": "pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881"
+          },
+          {
+            "name": "Build the infra program",
+            "run": "pnpm --dir infra build"
+          },
+          {
+            "name": "Assume the prod deploy role",
+            "uses": "aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd",
+            "with": {
+              "role-to-assume": "${{ secrets.AWS_DEPLOY_ROLE_ARN }}",
+              "aws-region": "ap-southeast-1"
+            }
+          },
+          {
+            "name": "Pulumi preview (prod)",
+            "env": {
+              "PEBBLE_INFRA_VALUES": "${{ toJSON(secrets) }}",
+              "VERCEL_TEAM_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}"
+            },
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra preview prod --entries dist/entries.js --summary\n"
+          }
+        ],
+        "secrets": [
+          "AWS_DEPLOY_ROLE_ARN",
+          "PG_ADMIN_URL",
+          "R2_ACCESS_KEY_ID",
+          "R2_SECRET_ACCESS_KEY",
+          "SLACK_POSTCARD_WEBHOOK_URL",
+          "VERCEL_API_TOKEN",
+          "VERCEL_TOKEN_CMS",
+          "VERCEL_TOKEN_MARKETING"
+        ]
+      }
+    }
+  },
+  "pebbletech-web/ci.yml": {
+    "name": "CI",
+    "on": {
+      "push": {
+        "branches": [
+          "main"
+        ]
+      },
+      "pull_request": null
+    },
+    "concurrency": null,
+    "secrets-inherit": false,
+    "jobs": {
+      "verify": {
+        "if": [],
+        "runs-on": "ubicloud-standard-2",
+        "timeout-minutes": 30,
+        "environment": null,
+        "concurrency": null,
+        "permissions": {
+          "contents": "read"
+        },
+        "needs": [],
+        "outputs": null,
+        "services": {
+          "postgres": {
+            "image": "postgres:18",
+            "env": {
+              "POSTGRES_USER": "postgres",
+              "POSTGRES_PASSWORD": "postgres",
+              "POSTGRES_DB": "postgres"
+            },
+            "ports": [
+              "5432:5432"
+            ],
+            "options": "--health-cmd \"pg_isready -U postgres\" --health-interval 5s --health-timeout 5s --health-retries 10"
+          }
+        },
+        "env": {
+          "PG_ADMIN_URL": "postgresql://postgres:postgres@localhost:5432/postgres"
+        },
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@v6",
+            "with": {
+              "fetch-depth": 0
+            }
+          },
+          {
+            "name": "Install pnpm",
+            "uses": "pnpm/action-setup@v5",
+            "with": {
+              "run_install": false
+            }
+          },
+          {
+            "name": "Setup Node.js",
+            "uses": "actions/setup-node@v6",
+            "with": {
+              "node-version-file": ".node-version",
+              "cache": "pnpm"
+            }
+          },
+          {
+            "name": "Install dependencies",
+            "run": "pnpm install --frozen-lockfile"
+          },
+          {
+            "name": "Verify (lint, format, containment, typecheck, tests on Postgres)",
+            "run": "pnpm verify"
+          },
+          {
+            "name": "CMS migrations apply on top of main's and match the collections",
+            "env": {
+              "BASE_SHA": "${{ github.event.pull_request.base.sha || github.event.before }}"
+            },
+            "run": "if [ \"$BASE_SHA\" = 0000000000000000000000000000000000000000 ]; then\n  bash scripts/check-cms-migrations.sh\nelse\n  bash scripts/check-cms-migrations.sh \"$BASE_SHA\"\nfi\n"
+          },
+          {
+            "name": "Build (with the containment plugin and the deploy output check)",
+            "run": "PAYLOAD_SECRET=\"$(openssl rand -hex 32)\"\nexport PAYLOAD_SECRET\nexport DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres\nexport R2_BUCKET=ci R2_ACCOUNT_ID=ci R2_ACCESS_KEY_ID=ci R2_SECRET_ACCESS_KEY=ci\npnpm build\n"
+          }
+        ],
+        "secrets": []
+      },
+      "cms-build": {
+        "if": [],
+        "runs-on": "ubicloud-standard-2",
+        "timeout-minutes": 20,
+        "environment": null,
+        "concurrency": null,
+        "permissions": {
+          "contents": "read"
+        },
+        "needs": [],
+        "outputs": null,
+        "services": {
+          "postgres": {
+            "image": "postgres:18",
+            "env": {
+              "POSTGRES_USER": "postgres",
+              "POSTGRES_PASSWORD": "postgres",
+              "POSTGRES_DB": "postgres"
+            },
+            "ports": [
+              "5432:5432"
+            ],
+            "options": "--health-cmd \"pg_isready -U postgres\" --health-interval 5s --health-timeout 5s --health-retries 10"
+          }
+        },
+        "env": {},
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@v6"
+          },
+          {
+            "name": "Install pnpm",
+            "uses": "pnpm/action-setup@v5",
+            "with": {
+              "run_install": false
+            }
+          },
+          {
+            "name": "Setup Node.js",
+            "uses": "actions/setup-node@v6",
+            "with": {
+              "node-version-file": ".node-version",
+              "cache": "pnpm"
+            }
+          },
+          {
+            "name": "Install dependencies",
+            "run": "pnpm install --frozen-lockfile"
+          },
+          {
+            "name": "Build the CMS alone, from the clean checkout",
+            "working-directory": "apps/cms",
+            "run": "PAYLOAD_SECRET=\"$(openssl rand -hex 32)\"\nexport PAYLOAD_SECRET\nexport DATABASE_URL=postgresql://postgres:postgres@localhost:5432/postgres\nexport R2_BUCKET=ci R2_ACCOUNT_ID=ci R2_ACCESS_KEY_ID=ci R2_SECRET_ACCESS_KEY=ci\npnpm build\n"
+          }
+        ],
+        "secrets": []
+      }
+    }
+  },
+  "pebbletech-web/deploy-staging.yml": {
+    "name": "Deploy staging",
+    "on": {
+      "push": {
+        "branches": [
+          "main"
+        ],
+        "paths": [
+          "apps/cms/**",
+          "packages/content/**",
+          "infra/**",
+          "package.json",
+          "pnpm-lock.yaml",
+          "pnpm-workspace.yaml",
+          ".github/workflows/deploy-staging.yml"
+        ]
+      },
+      "workflow_dispatch": null
+    },
+    "concurrency": null,
+    "secrets-inherit": false,
+    "jobs": {
+      "deploy": {
+        "if": [
+          "github.repository != 'pebble-tech/base-site'"
+        ],
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 45,
+        "environment": "staging",
+        "concurrency": {
+          "group": "pulumi-staging",
+          "cancel-in-progress": false,
+          "queue": "max"
+        },
+        "permissions": {
+          "contents": "read",
+          "id-token": "write"
+        },
+        "needs": [],
+        "outputs": null,
+        "services": null,
+        "env": {
+          "TOOLKIT": "${{ github.workspace }}/.toolkit/.github/site-deploy"
+        },
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
+          },
+          {
+            "name": "Set up pnpm, Node.js, the dependencies and the Pulumi CLI",
+            "uses": "pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881"
+          },
+          {
+            "name": "Build the infra program",
+            "run": "pnpm --dir infra build"
+          },
+          {
+            "name": "Assume the staging deploy role",
+            "uses": "aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd",
+            "with": {
+              "role-to-assume": "${{ secrets.AWS_DEPLOY_ROLE_ARN }}",
+              "aws-region": "ap-southeast-1"
+            }
+          },
+          {
+            "name": "Staging's owner URL, before up (nothing before the first deploy)",
+            "id": "before",
+            "env": {
+              "PULUMI_BACKEND_URL": "s3://pebble-stg-pulumi-state/pebbletech/staging?region=ap-southeast-1",
+              "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-stg-pulumi-staging?region=ap-southeast-1"
+            },
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra outputs staging --github-output --if-exists\n"
+          },
+          {
+            "name": "Migrate staging's CMS schema",
+            "if": "steps.before.outputs.database_owner_url != ''",
+            "env": {
+              "DATABASE_URL": "${{ steps.before.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.before.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:migrate"
+          },
+          {
+            "name": "Pulumi up (shared)",
+            "id": "shared",
+            "env": {
+              "PULUMI_BACKEND_URL": "s3://pebble-stg-pulumi-state/pebbletech/shared?region=ap-southeast-1",
+              "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-stg-pulumi-staging?region=ap-southeast-1",
+              "PEBBLE_INFRA_VALUES": "${{ toJSON(secrets) }}",
+              "VERCEL_TEAM_ID": "${{ vars.VERCEL_TEAM_ID }}"
+            },
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra up shared --entries dist/entries.js --clear-lock\n"
+          },
+          {
+            "name": "Pulumi up (staging)",
+            "id": "up",
+            "env": {
+              "PULUMI_BACKEND_URL": "s3://pebble-stg-pulumi-state/pebbletech/staging?region=ap-southeast-1",
+              "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-stg-pulumi-staging?region=ap-southeast-1",
+              "PEBBLE_INFRA_VALUES": "${{ toJSON(secrets) }}",
+              "VERCEL_TEAM_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}",
+              "VERCEL_PROTECTION_BYPASS_MARKETING": "${{ steps.shared.outputs.marketing_bypass_secret }}",
+              "VERCEL_PROTECTION_BYPASS_CMS": "${{ steps.shared.outputs.cms_bypass_secret }}"
+            },
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra up staging --entries dist/entries.js --clear-lock\n"
+          },
+          {
+            "name": "Migrate staging's new CMS schema (first deploy)",
+            "if": "steps.before.outputs.database_owner_url == ''",
+            "env": {
+              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:migrate"
+          },
+          {
+            "name": "Seed staging",
+            "env": {
+              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "CMS_PREVIEW_API_KEY": "${{ steps.up.outputs.preview_api_key }}",
+              "STAMP_CREATE_API_KEY": "${{ steps.up.outputs.stamp_create_api_key }}",
+              "FIRST_ADMIN_EMAIL": "${{ vars.FIRST_ADMIN_EMAIL }}",
+              "FIRST_ADMIN_PASSWORD": "${{ secrets.FIRST_ADMIN_PASSWORD }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:seed"
+          },
+          {
+            "name": "Check out the toolkit's locked Vercel CLI and deploy script",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "with": {
+              "repository": "pebble-tech/toolkit",
+              "ref": "09a18608e88b37fda38038151fda0bcb41254881",
+              "path": ".toolkit",
+              "sparse-checkout": ".github/site-deploy",
+              "persist-credentials": false
+            }
+          },
+          {
+            "name": "Install the locked Vercel CLI with scripts off",
+            "run": "npm ci --ignore-scripts --no-audit --no-fund --prefix \"$TOOLKIT/vercel\"\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" --version | tail -n 1\n"
+          },
+          {
+            "name": "Build the CMS (Next.js) into .vercel/output",
+            "env": {
+              "ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "PROJECT_ID": "${{ steps.up.outputs.cms_project_id }}",
+              "VERCEL_TELEMETRY_DISABLED": "1",
+              "STAGE": "staging",
+              "CMS_URL": "${{ steps.up.outputs.cms_url }}",
+              "MARKETING_URL": "${{ steps.up.outputs.site_url }}",
+              "DATABASE_URL": "${{ steps.up.outputs.database_runtime_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}"
+            },
+            "run": "mkdir -p .vercel\njq -n --arg org \"$ORG_ID\" --arg project \"$PROJECT_ID\" \\\n  '{orgId: $org, projectId: $project, settings: {framework: \"nextjs\", rootDirectory: \"apps/cms\", nodeVersion: \"24.x\"}}' \\\n  > .vercel/project.json\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" build --target=staging --yes\n"
+          },
+          {
+            "name": "Deploy the CMS to Vercel (staging)",
+            "id": "cms",
+            "env": {
+              "VERCEL_ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "VERCEL_PROJECT_ID": "${{ steps.up.outputs.cms_project_id }}",
+              "VERCEL_TOKEN": "${{ secrets.VERCEL_TOKEN_CMS || secrets.VERCEL_API_TOKEN }}",
+              "VERCEL_TELEMETRY_DISABLED": "1"
+            },
+            "run": "\"$TOOLKIT/vercel/node_modules/.bin/vercel\" deploy --prebuilt --environment=staging --yes > \"$RUNNER_TEMP/cms-out\"\nnode \"$TOOLKIT/site-deploy.mjs\" deployment-url \"$RUNNER_TEMP/cms-out\"\n"
+          }
+        ],
+        "secrets": [
+          "AWS_DEPLOY_ROLE_ARN",
+          "FIRST_ADMIN_PASSWORD",
+          "PG_ADMIN_URL",
+          "R2_ACCESS_KEY_ID",
+          "R2_SECRET_ACCESS_KEY",
+          "SLACK_POSTCARD_WEBHOOK_URL_STAGING",
+          "VERCEL_API_TOKEN",
+          "VERCEL_TOKEN_CMS",
+          "VERCEL_TOKEN_MARKETING"
+        ]
+      }
+    }
+  },
+  "pebbletech-web/deploy-production.yml": {
+    "name": "Deploy production",
+    "on": {
+      "release": {
+        "types": [
+          "published"
+        ]
+      }
+    },
+    "concurrency": {
+      "group": "deploy-production",
+      "cancel-in-progress": false,
+      "queue": "max"
+    },
+    "secrets-inherit": false,
+    "jobs": {
+      "gate": {
+        "if": [
+          "github.repository != 'pebble-tech/base-site'"
+        ],
+        "runs-on": "ubicloud-standard-2",
+        "timeout-minutes": 5,
+        "environment": null,
+        "concurrency": null,
+        "permissions": {
+          "actions": "read",
+          "contents": "read"
+        },
+        "needs": [],
+        "outputs": {
+          "sha": "${{ steps.ci.outputs.sha }}"
+        },
+        "services": null,
+        "env": {
+          "TOOLKIT": "${{ github.workspace }}/.toolkit/.github/site-deploy"
+        },
+        "steps": [
+          {
+            "name": "Refuse unless the commit is on main and CI passed there",
+            "id": "ci",
+            "env": {
+              "GH_TOKEN": "${{ github.token }}",
+              "REF": "${{ github.sha }}",
+              "MAIN": "${{ github.event.repository.default_branch }}"
+            },
+            "run": "gh --version | head -n 1\nsha=\"$(gh api \"repos/$GITHUB_REPOSITORY/commits/$REF\" --jq .sha)\"\nstatus=\"$(gh api \"repos/$GITHUB_REPOSITORY/compare/$MAIN...$sha\" --jq .status)\"\nif [ \"$status\" != behind ] && [ \"$status\" != identical ]; then\n  echo \"::error title=Not released::$sha is not on $MAIN ($status). Release a commit of $MAIN.\"\n  exit 1\nfi\ngreen=\"$(gh api \"repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$sha&event=push&branch=$MAIN&status=success&per_page=1\" --jq .total_count)\"\nif [ \"$green\" = 0 ]; then\n  echo \"::error title=Not released::CI has no successful push run on $MAIN for $sha.\"\n  exit 1\nfi\necho \"sha=$sha\" >> \"$GITHUB_OUTPUT\"\n"
+          }
+        ],
+        "secrets": []
+      },
+      "deploy": {
+        "if": [],
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 45,
+        "environment": "production",
+        "concurrency": {
+          "group": "pulumi-prod",
+          "cancel-in-progress": false,
+          "queue": "max"
+        },
+        "permissions": {
+          "contents": "read",
+          "id-token": "write"
+        },
+        "needs": [
+          "gate"
+        ],
+        "outputs": {
+          "site_url": "${{ steps.up.outputs.site_url }}",
+          "cms_url": "${{ steps.up.outputs.cms_url }}"
+        },
+        "services": null,
+        "env": {
+          "TOOLKIT": "${{ github.workspace }}/.toolkit/.github/site-deploy",
+          "PULUMI_BACKEND_URL": "s3://pebble-prd-pulumi-state/pebbletech/prod?region=ap-southeast-1",
+          "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-prd-pulumi-prod?region=ap-southeast-1"
+        },
+        "steps": [
+          {
+            "name": "Checkout the gated commit",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "with": {
+              "ref": "${{ needs.gate.outputs.sha }}"
+            }
+          },
+          {
+            "name": "Set up pnpm, Node.js, the dependencies and the Pulumi CLI",
+            "uses": "pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881"
+          },
+          {
+            "name": "Build the infra program",
+            "run": "pnpm --dir infra build"
+          },
+          {
+            "name": "Assume the prod deploy role",
+            "uses": "aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd",
+            "with": {
+              "role-to-assume": "${{ secrets.AWS_DEPLOY_ROLE_ARN }}",
+              "aws-region": "ap-southeast-1"
+            }
+          },
+          {
+            "name": "Prod's owner URL, before up (nothing before the first release)",
+            "id": "before",
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra outputs prod --github-output --if-exists\n"
+          },
+          {
+            "name": "Migrate prod's CMS schema",
+            "if": "steps.before.outputs.database_owner_url != ''",
+            "env": {
+              "DATABASE_URL": "${{ steps.before.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.before.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:migrate"
+          },
+          {
+            "name": "Pulumi up (prod)",
+            "id": "up",
+            "env": {
+              "PEBBLE_INFRA_VALUES": "${{ toJSON(secrets) }}",
+              "VERCEL_TEAM_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}"
+            },
+            "run": "pnpm --dir infra exec pebble-infra up prod --entries dist/entries.js --clear-lock"
+          },
+          {
+            "name": "Migrate prod's new CMS schema (first release)",
+            "if": "steps.before.outputs.database_owner_url == ''",
+            "env": {
+              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:migrate"
+          },
+          {
+            "name": "Seed prod",
+            "env": {
+              "DATABASE_URL": "${{ steps.up.outputs.database_owner_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "CMS_PREVIEW_API_KEY": "${{ steps.up.outputs.preview_api_key }}",
+              "STAMP_CREATE_API_KEY": "${{ steps.up.outputs.stamp_create_api_key }}",
+              "FIRST_ADMIN_EMAIL": "${{ vars.FIRST_ADMIN_EMAIL }}",
+              "FIRST_ADMIN_PASSWORD": "${{ secrets.FIRST_ADMIN_PASSWORD }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}"
+            },
+            "run": "pnpm cms:seed"
+          },
+          {
+            "name": "Check out the toolkit's locked Vercel CLI and deploy script",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "with": {
+              "repository": "pebble-tech/toolkit",
+              "ref": "09a18608e88b37fda38038151fda0bcb41254881",
+              "path": ".toolkit",
+              "sparse-checkout": ".github/site-deploy",
+              "persist-credentials": false
+            }
+          },
+          {
+            "name": "Install the locked Vercel CLI with scripts off",
+            "run": "npm ci --ignore-scripts --no-audit --no-fund --prefix \"$TOOLKIT/vercel\"\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" --version | tail -n 1\n"
+          },
+          {
+            "name": "Build the CMS (Next.js) into .vercel/output",
+            "env": {
+              "ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "PROJECT_ID": "${{ steps.up.outputs.cms_project_id }}",
+              "VERCEL_TELEMETRY_DISABLED": "1",
+              "STAGE": "prod",
+              "CMS_URL": "${{ steps.up.outputs.cms_url }}",
+              "MARKETING_URL": "${{ steps.up.outputs.site_url }}",
+              "DATABASE_URL": "${{ steps.up.outputs.database_runtime_url }}",
+              "PAYLOAD_SECRET": "${{ steps.up.outputs.payload_secret }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "R2_ACCESS_KEY_ID": "${{ secrets.R2_ACCESS_KEY_ID }}",
+              "R2_SECRET_ACCESS_KEY": "${{ secrets.R2_SECRET_ACCESS_KEY }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}"
+            },
+            "run": "mkdir -p .vercel\njq -n --arg org \"$ORG_ID\" --arg project \"$PROJECT_ID\" \\\n  '{orgId: $org, projectId: $project, settings: {framework: \"nextjs\", rootDirectory: \"apps/cms\", nodeVersion: \"24.x\"}}' \\\n  > .vercel/project.json\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" build --prod --yes\n"
+          },
+          {
+            "name": "Deploy the CMS to Vercel (production)",
+            "env": {
+              "VERCEL_ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "VERCEL_PROJECT_ID": "${{ steps.up.outputs.cms_project_id }}",
+              "VERCEL_TOKEN": "${{ secrets.VERCEL_TOKEN_CMS || secrets.VERCEL_API_TOKEN }}",
+              "VERCEL_TELEMETRY_DISABLED": "1"
+            },
+            "run": "\"$TOOLKIT/vercel/node_modules/.bin/vercel\" deploy --prebuilt --prod --yes > \"$RUNNER_TEMP/cms-out\"\nnode \"$TOOLKIT/site-deploy.mjs\" deployment-url \"$RUNNER_TEMP/cms-out\"\n"
+          },
+          {
+            "name": "Build the site into apps/marketing/.vercel/output",
+            "run": "pnpm --filter @site/marketing build"
+          },
+          {
+            "name": "Deploy the site to Vercel (production)",
+            "env": {
+              "VERCEL_ORG_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "VERCEL_PROJECT_ID": "${{ steps.up.outputs.marketing_project_id }}",
+              "VERCEL_TOKEN": "${{ secrets.VERCEL_TOKEN_MARKETING || secrets.VERCEL_API_TOKEN }}",
+              "VERCEL_TELEMETRY_DISABLED": "1"
+            },
+            "run": "# Nitro's output is self-contained (no function maps files from the checkout), so it deploys from this fresh\n# directory; --root-directory makes the project's root directory (apps/marketing, infra/src/app.ts) in it,\n# empty, which the CLI requires under the cwd.\nnode \"$TOOLKIT/site-deploy.mjs\" prepare apps/marketing/.vercel/output \"$RUNNER_TEMP/marketing\" --root-directory apps/marketing\ncd \"$RUNNER_TEMP/marketing\"\n\"$TOOLKIT/vercel/node_modules/.bin/vercel\" deploy --prebuilt --prod --yes > \"$RUNNER_TEMP/marketing-out\"\nnode \"$TOOLKIT/site-deploy.mjs\" deployment-url \"$RUNNER_TEMP/marketing-out\"\n"
+          }
+        ],
+        "secrets": [
+          "AWS_DEPLOY_ROLE_ARN",
+          "FIRST_ADMIN_PASSWORD",
+          "PG_ADMIN_URL",
+          "R2_ACCESS_KEY_ID",
+          "R2_SECRET_ACCESS_KEY",
+          "SLACK_POSTCARD_WEBHOOK_URL",
+          "VERCEL_API_TOKEN",
+          "VERCEL_TOKEN_CMS",
+          "VERCEL_TOKEN_MARKETING"
+        ]
+      },
+      "smoke": {
+        "if": [],
+        "runs-on": "ubicloud-standard-2",
+        "timeout-minutes": 15,
+        "environment": null,
+        "concurrency": null,
+        "permissions": {
+          "contents": "read"
+        },
+        "needs": [
+          "gate",
+          "deploy"
+        ],
+        "outputs": null,
+        "services": null,
+        "env": {
+          "TOOLKIT": "${{ github.workspace }}/.toolkit/.github/site-deploy"
+        },
+        "steps": [
+          {
+            "name": "Checkout the gated commit",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+            "with": {
+              "ref": "${{ needs.gate.outputs.sha }}"
+            }
+          },
+          {
+            "name": "Set up pnpm, Node.js and the dependencies",
+            "uses": "pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881",
+            "with": {
+              "pulumi": false
+            }
+          },
+          {
+            "name": "Install Chromium",
+            "run": "pnpm exec playwright install --with-deps chromium"
+          },
+          {
+            "name": "Read-only smoke production",
+            "env": {
+              "SMOKE_BASE_URL": "${{ needs.deploy.outputs.site_url }}",
+              "SMOKE_CMS_URL": "${{ needs.deploy.outputs.cms_url }}"
+            },
+            "run": "pnpm smoke"
+          }
+        ],
+        "secrets": []
+      }
+    }
+  },
+  "pebbletech-web/preview-production.yml": {
+    "name": "Preview production",
+    "on": {
+      "workflow_dispatch": null
+    },
+    "concurrency": null,
+    "secrets-inherit": false,
+    "jobs": {
+      "preview": {
+        "if": [
+          "github.repository != 'pebble-tech/base-site' && github.ref == 'refs/heads/main'"
+        ],
+        "runs-on": "ubuntu-latest",
+        "timeout-minutes": 20,
+        "environment": "production",
+        "concurrency": {
+          "group": "pulumi-prod",
+          "cancel-in-progress": false,
+          "queue": "max"
+        },
+        "permissions": {
+          "contents": "read",
+          "id-token": "write"
+        },
+        "needs": [],
+        "outputs": null,
+        "services": null,
+        "env": {
+          "PULUMI_BACKEND_URL": "s3://pebble-prd-pulumi-state/pebbletech/prod?region=ap-southeast-1",
+          "PULUMI_SECRETS_PROVIDER": "awskms://alias/pebble-prd-pulumi-prod?region=ap-southeast-1"
+        },
+        "steps": [
+          {
+            "name": "Checkout",
+            "uses": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803"
+          },
+          {
+            "name": "Set up pnpm, Node.js, the dependencies and the Pulumi CLI",
+            "uses": "pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881"
+          },
+          {
+            "name": "Build the infra program",
+            "run": "pnpm --dir infra build"
+          },
+          {
+            "name": "Assume the prod deploy role",
+            "uses": "aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd",
+            "with": {
+              "role-to-assume": "${{ secrets.AWS_DEPLOY_ROLE_ARN }}",
+              "aws-region": "ap-southeast-1"
+            }
+          },
+          {
+            "name": "Pulumi preview (prod)",
+            "env": {
+              "PEBBLE_INFRA_VALUES": "${{ toJSON(secrets) }}",
+              "VERCEL_TEAM_ID": "${{ vars.VERCEL_TEAM_ID }}",
+              "R2_BUCKET": "${{ vars.R2_BUCKET }}",
+              "R2_ACCOUNT_ID": "${{ vars.R2_ACCOUNT_ID }}",
+              "MEDIA_BASE_URL": "${{ vars.MEDIA_BASE_URL }}"
+            },
+            "run": "pulumi login \"$PULUMI_BACKEND_URL\"\npnpm --dir infra exec pebble-infra preview prod --entries dist/entries.js --summary\n"
+          }
+        ],
+        "secrets": [
+          "AWS_DEPLOY_ROLE_ARN",
+          "PG_ADMIN_URL",
+          "R2_ACCESS_KEY_ID",
+          "R2_SECRET_ACCESS_KEY",
+          "SLACK_POSTCARD_WEBHOOK_URL",
+          "VERCEL_API_TOKEN",
+          "VERCEL_TOKEN_CMS",
+          "VERCEL_TOKEN_MARKETING"
+        ]
+      }
+    }
+  }
+}

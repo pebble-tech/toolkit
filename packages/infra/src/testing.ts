@@ -241,6 +241,8 @@ export function valueOf<T>(output: pulumi.Input<T>): Promise<T> {
 export {
   checkWorkflows,
   loadWorkflow,
+  SHARED_WORKFLOWS,
+  toolkitWorkflowPath,
   type Concurrency,
   type Workflow,
   type WorkflowChecks,

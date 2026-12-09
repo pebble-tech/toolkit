@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'vitest';
 
+import { SHARED_WORKFLOWS } from './workflows.js';
+
 const packageDir = join(import.meta.dirname, '..');
 
 // Runs the same pnpm that runs this test (pnpm sets npm_execpath), so the listing is what `pnpm publish` would ship.
@@ -22,14 +24,22 @@ function packedFiles(): string[] {
 
 // prepack rebuilds dist/ with tsc first, which can pass vitest's 5 s default on a loaded machine.
 test(
-  'the packed tarball holds the compiled modules, the placeholder page and its vercel.json, README, LICENSE and package.json, and no tests',
+  'the packed tarball holds the compiled modules, the placeholder page and its vercel.json, the shared site workflows, README, LICENSE and package.json, and no tests',
   { timeout: 60_000 },
   () => {
     const modules = readdirSync(join(packageDir, 'src'))
       .filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts'))
       .flatMap((file) => [`dist/${file.replace(/\.ts$/, '.d.ts')}`, `dist/${file.replace(/\.ts$/, '.js')}`]);
     expect(packedFiles()).toEqual(
-      ['LICENSE', 'README.md', 'package.json', 'placeholder/index.html', 'placeholder/vercel.json', ...modules].sort()
+      [
+        'LICENSE',
+        'README.md',
+        'package.json',
+        'placeholder/index.html',
+        'placeholder/vercel.json',
+        ...SHARED_WORKFLOWS.map((file) => `workflows/${file}`),
+        ...modules,
+      ].sort()
     );
   }
 );

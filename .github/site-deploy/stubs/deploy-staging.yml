@@ -1,0 +1,48 @@
+name: Deploy staging
+
+# Copy to .github/workflows/deploy-staging.yml. A push to main that changes what the CMS or the stacks run, or a
+# dispatch from main: the toolkit's site-deploy-staging.yml migrates staging's CMS schema, runs `pulumi up` on shared
+# and staging, seeds, and deploys the CMS to Vercel's staging environment. Replace
+# 0000000000000000000000000000000000000000 with the toolkit commit tagged @pebbletech/infra@<the version infra/
+# installs>: in `uses:` and in `toolkit-ref`, the same sha.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/cms/**
+      - packages/content/**
+      - infra/**
+      - package.json
+      - pnpm-lock.yaml
+      - pnpm-workspace.yaml
+      - .github/workflows/deploy-staging.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    # The most the toolkit's job may use; it asks for no more (contents: read and id-token: write for the role).
+    permissions:
+      contents: read
+      id-token: write
+    uses: pebble-tech/toolkit/.github/workflows/site-deploy-staging.yml@0000000000000000000000000000000000000000 # @pebbletech/infra@0.13.0
+    with:
+      toolkit-ref: '0000000000000000000000000000000000000000'
+      product: basesite
+      # A site whose program outputs stampCreateApiKey sets this to true; the seed then gets STAMP_CREATE_API_KEY.
+      stamp-create-api-key: false
+    # Passed by name, never `secrets: inherit`: the values live in the staging environment, and the toolkit job that
+    # runs in it receives that environment's value. Each one the entries module or the steps read, and no other.
+    secrets:
+      AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+      PG_ADMIN_URL: ${{ secrets.PG_ADMIN_URL }}
+      VERCEL_API_TOKEN: ${{ secrets.VERCEL_API_TOKEN }}
+      VERCEL_TOKEN_MARKETING: ${{ secrets.VERCEL_TOKEN_MARKETING }}
+      VERCEL_TOKEN_CMS: ${{ secrets.VERCEL_TOKEN_CMS }}
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+      FIRST_ADMIN_PASSWORD: ${{ secrets.FIRST_ADMIN_PASSWORD }}
+      SLACK_POSTCARD_WEBHOOK_URL_STAGING: ${{ secrets.SLACK_POSTCARD_WEBHOOK_URL_STAGING }}
