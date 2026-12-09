@@ -18,26 +18,56 @@ const message = (read: () => unknown): string => {
   return '';
 };
 
-describe('pass-cli item list (the committed synthetic fixture of 2.7.0 output)', () => {
-  it('reads each item title and folder from the fixture', () => {
-    expect(passItems(fixture('pass-cli-2.7.0-item-list.json'))).toEqual([
-      { title: 'CMS Pebbletech Staging Admin', folderId: 'fold-pw' },
-      { title: 'Another login', folderId: 'fold-ip' },
+// The committed file is pass-cli 2.7.0's real output with every value redacted (titles and folder names are REDACTED), so a
+// test that needs a title or a folder builds it by changing a clone of the parsed fixture, never the file.
+const captured = () =>
+  fixture('pass-cli-2.7.0-item-list.json') as { folders: Record<string, unknown>[]; items: Record<string, unknown>[] };
+
+describe('pass-cli item list (the captured fixture of 2.7.0 output)', () => {
+  it('reads each item title and folder from the captured fixture', () => {
+    expect(passItems(captured())).toEqual([
+      { title: 'REDACTED', folderId: 'REDACTED' },
+      { title: 'REDACTED', folderId: 'REDACTED' },
     ]);
   });
 
-  it('reads a bare array too, and an item that sits in no folder', () => {
-    expect(passItems([{ title: 'Loose' }])).toEqual([{ title: 'Loose', folderId: undefined }]);
+  it('reads the title and folder of a clone with them set, and an item in no folder', () => {
+    const list = captured();
+    list.items[0]!.title = 'CMS Pebbletech Staging Admin';
+    list.items[0]!.folder_id = 'fold-pw';
+    list.items[1]!.folder_id = null;
+    expect(passItems(list)).toEqual([
+      { title: 'CMS Pebbletech Staging Admin', folderId: 'fold-pw' },
+      { title: 'REDACTED', folderId: undefined },
+    ]);
   });
 
   it.each([
-    ['an object without items', { not_items: [] }, /expected a JSON array or \{"items": \[\.\.\.\]\}, found an object/],
+    [
+      'a top-level array (the earlier guess)',
+      [{ title: 'Loose' }],
+      /expected a JSON object with an "items" array, found an array/,
+    ],
+    ['an object without items', { folders: [] }, /expected a JSON object with an "items" array, found an object/],
     ['a string', 'items', /found a string/],
     ['null', null, /found null/],
-    ['items that is not an array', { items: { 0: { title: 'x' } } }, /expected a JSON array/],
-    ['an item that is a string', [`${SECRET}`], /item 0 has no title/],
-    ['an item without a title', [{ title: 'ok' }, { content: { password: SECRET } }], /item 1 has no title/],
-    ['a title that is not a string', [{ title: 42, password: SECRET }], /item 0 has no title/],
+    [
+      'items that is not an array',
+      { folders: [], items: { 0: { title: 'x' } } },
+      /expected a JSON object with an "items" array/,
+    ],
+    ['an item that is a string', { items: [SECRET] }, /item 0 has no string "title"/],
+    [
+      'an item without a title',
+      { items: [{ title: 'ok' }, { content: { password: SECRET } }] },
+      /item 1 has no string "title"/,
+    ],
+    ['a title that is not a string', { items: [{ title: 42, password: SECRET }] }, /item 0 has no string "title"/],
+    [
+      'a title under content (an earlier guess)',
+      { items: [{ content: { title: 'x', password: SECRET } }] },
+      /item 0 has no string "title"/,
+    ],
   ])('throws on %s, and never echoes a value', (_, shape, expected) => {
     const text = message(() => passItems(shape));
     expect(text).toMatch(expected);
@@ -101,24 +131,31 @@ describe('gh deployment branch policies', () => {
   });
 });
 
-describe('cf list paging (result_info on stderr)', () => {
+describe('cf list paging (result_info on stderr, as captured on the Mac)', () => {
   it.each([
-    ['one page', 'result_info: {"page":1,"per_page":20,"count":3,"total_count":3,"total_pages":1}\n'],
-    ['a count only', '{"count":2}'],
-    ['no result_info', ''],
-    ['stderr that is not JSON', 'warning: {not json}\n'],
-    ['a stray brace on another line, and one page', 'warning: {oops\nresult_info: {"count":1,"total_count":1}\n}\n'],
+    ['one page', 'result_info: {"page":1,"per_page":100,"count":91,"total_count":91,"total_pages":1}\n'],
+    ['another key order', 'result_info: {"page":1,"per_page":20,"total_pages":1,"count":1,"total_count":1}\n'],
+    ['a warning line before it', 'warning: {oops\nresult_info: {"page":1,"total_pages":1}\n'],
   ])('accepts %s', (_, stderr) => {
     expect(message(() => assertOnePage('cf x list', stderr))).toBe('');
   });
 
+  it('refuses a list of 46 pages, naming only the number', () => {
+    const stderr = 'result_info: {"page":1,"per_page":2,"count":2,"total_count":91,"total_pages":46}\n';
+    expect(message(() => assertOnePage('cf x list', stderr))).toBe(
+      'cf x list: the list has 46 pages and bootstrap reads one; it stops rather than treat the rest as missing. Nothing was written'
+    );
+  });
+
   it.each([
-    ['more pages', '{"page":1,"count":20,"total_count":45,"total_pages":3}'],
-    ['a total beyond the count', 'result_info: {"count":1,"total_count":2}'],
-    ['a stray brace on another line', 'note: {oops\nresult_info: {"count":1,"total_count":2,"total_pages":2}\nend }\n'],
-    ['result_info nested in an object', '{"result_info":{"count":1,"total_pages":3}}'],
-  ])('refuses %s, naming only the numbers', (_, stderr) => {
-    const text = message(() => assertOnePage('cf x list', stderr));
-    expect(text).toContain('cf x list: the list has more than one page');
+    ['no line', ''],
+    ['no prefix', '{"page":1,"total_pages":1}\n'],
+    ['JSON that does not parse', 'result_info: {nope\n'],
+    ['no total_pages', 'result_info: {"page":1,"count":2}\n'],
+    ['a total_pages that is a string', 'result_info: {"total_pages":"1"}\n'],
+  ])('stops on %s, since it cannot tell whether the list is complete', (_, stderr) => {
+    expect(message(() => assertOnePage('cf x list', stderr))).toContain(
+      'cf x list: cf printed no `result_info: {...}` line'
+    );
   });
 });

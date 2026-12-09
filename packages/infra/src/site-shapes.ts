@@ -39,27 +39,27 @@ export function passFolderIds(value: unknown): string[] {
   });
 }
 
-/** The key paths read from an item, in the order tried. The shape of 2.7.0's output is not captured yet (WEB-87). */
-export const PASS_ITEM_TITLE = ['title', 'content.title', 'name'] as const;
-export const PASS_ITEM_FOLDER = ['folder_id', 'folderId', 'folder.id'] as const;
-
 export interface PassItem {
   title: string;
   /** Undefined for an item the output puts in no folder (the vault's root). */
   folderId: string | undefined;
 }
 
-/** `pass-cli item list --output json`: a bare array, or `{ "items": [...] }`; each item's title and folder are read. */
+/**
+ * `pass-cli item list --output json` (2.7.0, captured on the Mac): an object `{ folders: [...], items: [...] }`. Each
+ * item has `id`, `share_id`, `vault_id`, `folder_id`, `title`, `item_type`, `state`, `flags`, `create_time` and
+ * `modify_time`; only `title` and `folder_id` are read. A top-level array, or no `items` array, is refused.
+ */
 export function passItems(value: unknown): PassItem[] {
   const what = 'pass-cli item list';
-  const list = Array.isArray(value) ? value : isObject(value) ? value.items : undefined;
-  if (!Array.isArray(list)) throw new Error(`${what}: expected a JSON array or {"items": [...]}, found ${kind(value)}`);
+  const list = isObject(value) ? value.items : undefined;
+  if (!Array.isArray(list)) {
+    throw new Error(`${what}: expected a JSON object with an "items" array, found ${kind(value)}`);
+  }
   return list.map((item: unknown, index) => {
-    const title = isObject(item) ? firstString(item, PASS_ITEM_TITLE) : undefined;
-    if (!isObject(item) || title === undefined) {
-      throw new Error(`${what}: item ${index} has no title at any of ${PASS_ITEM_TITLE.join(', ')}`);
-    }
-    return { title, folderId: firstString(item, PASS_ITEM_FOLDER) };
+    const title = isObject(item) ? stringAt(item, 'title') : undefined;
+    if (!isObject(item) || title === undefined) throw new Error(`${what}: item ${index} has no string "title"`);
+    return { title, folderId: stringAt(item, 'folder_id') };
   });
 }
 
@@ -92,36 +92,31 @@ export function branchPolicies(pages: unknown): BranchPolicy[] {
 }
 
 /**
- * The `result_info` a `cf` list command prints on stderr (the Cloudflare API's paging: `page`, `per_page`, `count`,
- * `total_count`, `total_pages`). A list that has more pages than the one on stdout stops the run: `cf`'s paging flags
- * are not checked, and a record or account past the first page would read as missing.
- *
- * NOT VERIFIED: the real format of cf's stderr is still to be captured on the Mac (WEB-88 PR). Nothing here guesses at it
- * beyond this: each stderr line is read on its own, from its first `{` to the end of the line; a line that is a JSON
- * object, or holds one under `result_info`, is read for the counts; every other line (a warning, a stray brace) is
- * skipped. Any line that says there is more than one page stops the run. Stderr with no such line is not a refusal.
+ * The line `cf` (1.0.0-beta.32) prints on stderr for every list call, captured on the Mac: `result_info: ` and then
+ * compact JSON with `page`, `per_page`, `count`, `total_count` and `total_pages` (key order varies), exit 0. A list with
+ * `total_pages` above 1 stops the run: the page on stdout is not the whole list, and a record or account past it would
+ * read as missing. No such line, or one that is not that JSON, stops the run too: it cannot be told whether the list is
+ * complete.
  */
 export function assertOnePage(what: string, stderr: string): void {
-  for (const line of stderr.split(/\r?\n/)) {
-    const start = line.indexOf('{');
-    if (start === -1) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line.slice(start));
-    } catch {
-      continue;
-    }
-    const info = isObject(parsed) && isObject(parsed.result_info) ? parsed.result_info : parsed;
-    if (!isObject(info)) continue;
-    const { count, total_count: total, total_pages: pages } = info;
-    const more =
-      (typeof pages === 'number' && pages > 1) ||
-      (typeof total === 'number' && typeof count === 'number' && total > count);
-    if (more) {
-      throw new Error(
-        `${what}: the list has more than one page (count ${String(count)}, total ${String(total)}, pages ${String(pages)}); ` +
-          'bootstrap reads one page and stops rather than treat the rest as missing. Nothing was written'
-      );
-    }
+  const line = stderr.split(/\r?\n/).find((l) => l.startsWith('result_info: '));
+  let info: unknown;
+  try {
+    info = line === undefined ? undefined : JSON.parse(line.slice('result_info: '.length));
+  } catch {
+    info = undefined;
+  }
+  const pages = isObject(info) ? info.total_pages : undefined;
+  if (typeof pages !== 'number') {
+    throw new Error(
+      `${what}: cf printed no \`result_info: {...}\` line with a numeric total_pages on stderr, so bootstrap cannot tell ` +
+        'whether the list is complete. Nothing was written'
+    );
+  }
+  if (pages > 1) {
+    throw new Error(
+      `${what}: the list has ${pages} pages and bootstrap reads one; it stops rather than treat the rest as missing. ` +
+        'Nothing was written'
+    );
   }
 }

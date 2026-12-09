@@ -30,8 +30,13 @@ const opt = (name) => args[args.indexOf(name) + 1];
 const out = (value) => process.stdout.write(typeof value === 'string' ? value : JSON.stringify(value));
 const listed = (value) => {
   out(value);
-  // FAKE_CF_RESULT_INFO: the paging cf reports for this list, when it is not the whole list on one page.
-  process.stderr.write(`result_info: ${knobs.FAKE_CF_RESULT_INFO ?? JSON.stringify({ count: value.length })}\n`);
+  // The line cf prints on stderr for every list call (captured on the Mac): the prefix, then compact JSON.
+  // FAKE_CF_RESULT_INFO is the JSON to print instead (more pages); FAKE_CF_NO_RESULT_INFO prints none; ..._GARBLED garbage.
+  if (knobs.FAKE_CF_NO_RESULT_INFO === '1') return;
+  const n = value.length;
+  const info =
+    knobs.FAKE_CF_RESULT_INFO ?? JSON.stringify({ page: 1, per_page: 20, count: n, total_count: n, total_pages: 1 });
+  process.stderr.write(`result_info: ${knobs.FAKE_CF_RESULT_INFO_GARBLED === '1' ? '{nope' : info}\n`);
 };
 const dry = args.includes('--dry-run') || args.includes('--validate-only');
 const save = () => dry || writeFileSync(stateFile, JSON.stringify(state));
@@ -160,8 +165,16 @@ if (cli === 'neonctl') {
   } else if (is('item', 'list')) {
     // item list has no --folder-id flag; it lists the vault.
     if (args.includes('--folder-id')) process.exit(2);
-    // FAKE_PASS_ITEMS_SHAPE=bad: the list under another key, as if pass-cli renamed it; items hold passwords.
-    out(knobs.FAKE_PASS_ITEMS_SHAPE === 'bad' ? { results: state.pass.items } : state.pass.items);
+    // pass-cli 2.7.0 prints {folders, items} (captured on the Mac). FAKE_PASS_ITEMS_SHAPE=bad: the list under another key;
+    // =array: a bare array, as an earlier guess had it. Items hold passwords.
+    const shape = knobs.FAKE_PASS_ITEMS_SHAPE;
+    out(
+      shape === 'bad'
+        ? { folders: [], results: state.pass.items }
+        : shape === 'array'
+          ? state.pass.items
+          : { folders: [], items: state.pass.items }
+    );
   } else if (is('item', 'create', 'login')) {
     if (opt('--from-template') !== '-') process.exit(3);
     const item = JSON.parse(stdin);

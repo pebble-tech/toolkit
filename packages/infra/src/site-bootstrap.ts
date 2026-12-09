@@ -775,15 +775,15 @@ class Bootstrap {
     if (!this.passGiven()) return;
     const title = `CMS ${titleCase(this.config.product)} ${titleCase(stage.github)} Admin`;
     const folderId = this.passInputs.folderId!;
-    // Not checked against pass-cli 2.7.0: no folder filter is assumed, so the vault's items are listed and matched by
-    // title and folder. The output can hold passwords: site-shapes.ts reads two keys and never echoes a value.
+    // pass-cli 2.7.0 prints {folders, items} (captured on the Mac) and has no folder filter here, so the vault's items are
+    // listed and matched by title and folder. The output can hold passwords: site-shapes.ts reads two keys and never echoes a value.
     const listed = this.pass(['item', 'list', '--output', 'json'], { mutates: false });
     const sameTitle = passItems(json<unknown>(listed.stdout, 'pass-cli item list')).filter((i) => i.title === title);
     // An item of that title whose folder cannot be read might be this stage's login: minting would make a second one.
     if (sameTitle.some((i) => i.folderId === undefined)) {
       throw new Error(
         `pass-cli item list: "${title}" is listed with no folder id, so bootstrap cannot tell whether it is in the ` +
-          "site's folder. Nothing was written: move or delete that item, or check the output shape (WEB-87)."
+          "site's folder. Nothing was written: move or delete that item, or check the output shape."
       );
     }
     const inPass = sameTitle.some((i) => i.folderId === folderId);

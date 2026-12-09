@@ -837,9 +837,28 @@ describe.concurrent('the shape of gh and pass-cli output', () => {
     const h = harness();
     const res = h.runWith({ FAKE_PASS_ITEMS_SHAPE: 'bad' });
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain('pass-cli item list: expected a JSON array or {"items": [...]}, found an object');
+    expect(res.stderr).toContain('pass-cli item list: expected a JSON object with an "items" array, found an object');
     expect(h.calls().filter((c) => c.cli === 'pass-cli' && c.args[1] === 'create')).toEqual([]);
     expect(h.calls().filter((c) => c.args[0] === 'secret' && c.args[2] === 'FIRST_ADMIN_PASSWORD')).toEqual([]);
+  });
+
+  it('stops before minting a login when pass-cli lists a bare array, as an earlier guess had it', () => {
+    const h = harness();
+    const res = h.runWith({ FAKE_PASS_ITEMS_SHAPE: 'array' });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('expected a JSON object with an "items" array, found an array');
+    expect(h.calls().filter((c) => c.cli === 'pass-cli' && c.args[1] === 'create')).toEqual([]);
+  });
+
+  it.each([
+    ['prints no result_info line', { FAKE_CF_NO_RESULT_INFO: '1' }],
+    ['prints a result_info line that is not JSON', { FAKE_CF_RESULT_INFO_GARBLED: '1' }],
+  ])('stops, writing nothing, when cf %s on a list call', (_, env) => {
+    const h = harness();
+    const res = h.runWith(env);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('cf accounts list: cf printed no `result_info: {...}` line');
+    expect(h.calls().filter(isWrite)).toEqual([]);
   });
 
   it('stops, minting nothing, when a login of the stage title is listed with no folder it can read', () => {
@@ -855,7 +874,7 @@ describe.concurrent('the shape of gh and pass-cli output', () => {
     const h = harness({ pass: { folders: TREE, items } });
     const res = h.run();
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain('pass-cli item list: item 0 has no title');
+    expect(res.stderr).toContain('pass-cli item list: item 0 has no string "title"');
     expect(res.stdout + res.stderr).not.toContain('SECRET-LISTED-PASSWORD');
   });
 });
@@ -971,7 +990,7 @@ describe.concurrent('a review round: output size, overlapping runs, paged lists'
     const h = harness();
     const res = h.runWith({ FAKE_CF_RESULT_INFO: paged });
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain('cf accounts list: the list has more than one page');
+    expect(res.stderr).toContain('cf accounts list: the list has 2 pages and bootstrap reads one');
     expect(h.calls().filter(isWrite)).toEqual([]);
   });
 });
