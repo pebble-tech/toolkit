@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -459,7 +460,7 @@ function expected(site: Site, file: File): Rendered {
         name: 'Site setup before verify',
         if: `'${step.run}' != ''`,
         env: { VERIFY_SETUP: step.run },
-        run: 'bash -c "$VERIFY_SETUP"',
+        run: 'bash -e -c "$VERIFY_SETUP"',
       };
     });
   }
@@ -582,13 +583,21 @@ describe('compat goldens: the stubs and the shared workflows run what each site 
     expect(renderCaller(join(callers, 'ci.yml'), SHARED)).not.toEqual(expected('bfa-web', 'ci.yml'));
   });
 
+  test('verify-setup fails the job when any of its commands fails, not only the last', () => {
+    const ci = parse(readFileSync(join(SHARED, 'site-ci.yml'), 'utf8')) as Record<string, any>;
+    const step = (ci.jobs.verify.steps as Record<string, any>[]).find((s) => s.name === 'Site setup before verify')!;
+    const run = (setup: string) =>
+      spawnSync('bash', ['-e', '-c', step.run], { env: { PATH: process.env.PATH, VERIFY_SETUP: setup } }).status;
+    expect([run('true; true'), run('false; true')]).toEqual([0, 1]);
+  });
+
   test("bfa-web's Chromium runs from its thin caller, after the install and before verify", () => {
     const { callers } = tree('bfa-web', {});
     const steps = renderCaller(join(callers, 'ci.yml'), SHARED).jobs.verify!.steps as Record<string, any>[];
     const at = steps.findIndex((s) => s.name === 'Site setup before verify');
     expect(steps[at]).toMatchObject({
       env: { VERIFY_SETUP: 'pnpm exec playwright install --with-deps chromium' },
-      run: 'bash -c "$VERIFY_SETUP"',
+      run: 'bash -e -c "$VERIFY_SETUP"',
     });
     expect(steps[at + 1]!.name).toBe('Verify (lint, format, containment, typecheck, tests on Postgres)');
   });

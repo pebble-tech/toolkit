@@ -65,7 +65,7 @@ jobs:
         if: inputs.verify-setup != ''
         env:
           VERIFY_SETUP: ${{ inputs.verify-setup }}
-        run: bash -c "$VERIFY_SETUP"
+        run: bash -e -c "$VERIFY_SETUP"
 
       - name: Verify (lint, format, containment, typecheck, tests on Postgres)
         run: pnpm verify
