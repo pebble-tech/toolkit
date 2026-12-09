@@ -1,0 +1,40 @@
+{
+  "folders": [
+    {
+      "folder_id": "REDACTED",
+      "folder_name": "REDACTED",
+      "parent_id": null
+    },
+    {
+      "folder_id": "REDACTED",
+      "folder_name": "REDACTED",
+      "parent_id": null
+    }
+  ],
+  "items": [
+    {
+      "id": "REDACTED",
+      "share_id": "REDACTED",
+      "vault_id": "REDACTED",
+      "state": "REDACTED",
+      "flags": [],
+      "create_time": "REDACTED",
+      "modify_time": "REDACTED",
+      "folder_id": "REDACTED",
+      "title": "REDACTED",
+      "item_type": "REDACTED"
+    },
+    {
+      "id": "REDACTED",
+      "share_id": "REDACTED",
+      "vault_id": "REDACTED",
+      "state": "REDACTED",
+      "flags": [],
+      "create_time": "REDACTED",
+      "modify_time": "REDACTED",
+      "folder_id": "REDACTED",
+      "title": "REDACTED",
+      "item_type": "REDACTED"
+    }
+  ]
+}

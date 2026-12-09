@@ -10,6 +10,8 @@
 //   outputs <stack> [--github-output] [--if-exists]   the stack's outputs, before or after up
 //   remove pr-<n> --entries <module> [--clear-lock]   destroy a preview stack and leave nothing in its state path
 //   pg-database <drop|check> <name> [--owner <role>]  drop a database and its role, or check that the admin could
+//   site <bootstrap|domains> [--dry-run] [--config <site.json>]
+//                                                     a client site's one-time setup, by hand on the Mac (site-bootstrap.ts)
 //
 // The product id is Pulumi.yaml's `name` unless --product names it; the outputs export is `outputs` unless --outputs
 // names it. prepare, up, preview and remove read PULUMI_BACKEND_URL and PULUMI_SECRETS_PROVIDER (log in first). Values
@@ -24,6 +26,7 @@ import { parseArgs } from 'node:util';
 
 import type { ConfigValues, EntriesModule } from './config.js';
 import { assertProduct } from './names.js';
+import { siteMain } from './site-bootstrap.js';
 import {
   configure,
   pgDatabaseArgs,
@@ -92,6 +95,7 @@ const USAGE = `usage: pebble-infra <command> <stack> [flags]
   outputs <stack> [--github-output] [--if-exists] [--outputs <name>]
   remove pr-<n> --entries <module> [--clear-lock]
   pg-database <drop|check> <name> [--owner <role>]
+  site <bootstrap|domains> [--dry-run] [--config <site.json>]
   --product <id> overrides Pulumi.yaml's name for prepare, configure, up, preview and remove
 `;
 
@@ -219,6 +223,7 @@ function parse(argv: string[]) {
 
 /** Runs one command; resolves to the process exit code (2 for a usage error). */
 export async function main(argv: string[], io: CliIo = processIo()): Promise<number> {
+  if (argv[0] === 'site') return siteMain(argv.slice(1), io);
   const log = (line: string) => io.stderr(`${line}\n`);
   let parsed;
   try {

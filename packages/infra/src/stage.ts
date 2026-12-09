@@ -2,7 +2,9 @@ import * as aws from '@pulumi/aws';
 import * as pulumi from '@pulumi/pulumi';
 
 import { NamespaceError, OwnershipError } from './errors.js';
-import { assertProduct, databaseName, LABEL, parseEnv } from './names.js';
+import { assertCustomHostname, assertProduct, databaseName, LABEL, parseEnv, STAGE_ZONES } from './names.js';
+
+export { STAGE_ZONES };
 
 export { assertProduct };
 
@@ -92,15 +94,7 @@ export function githubEnvironment(env: DeployEnv): string {
   return env === 'prod' ? 'production' : env;
 }
 
-/**
- * The zones Pebble's stage hostnames (`<kind>-<product>[-<suffix>].<zone>`) live in. A custom hostname's zone may be
- * one of them, or a client's zone, but never a name inside one.
- */
-export const STAGE_ZONES: readonly string[] = ['pebbletech.my'];
-
 const SLUG = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
-/** Two or more lowercase DNS labels, no trailing dot: `pebbletech.my`, `new.pebbletech.my`. */
-const FQDN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 function assertSlug(what: string, value: string): void {
   if (!SLUG.test(value)) throw new NamespaceError(`${what} "${value}" must be lowercase kebab case`);
@@ -194,28 +188,7 @@ export class Stage extends pulumi.ComponentResource {
    */
   assertCustomHostname(hostname: string, zoneName: string, stageZones: readonly string[] = STAGE_ZONES): void {
     this.requireKind('a custom or apex hostname', ['prod']);
-    if (!FQDN.test(zoneName) || zoneName.length > 253) {
-      throw new NamespaceError(`zone "${zoneName}" is not a lowercase domain name such as pebbletech.my`);
-    }
-    if (!FQDN.test(hostname) || hostname.length > 253) {
-      throw new NamespaceError(`hostname "${hostname}" is not a lowercase domain name`);
-    }
-    if (hostname !== zoneName && !hostname.endsWith(`.${zoneName}`)) {
-      throw new NamespaceError(`hostname "${hostname}" is not in the zone ${zoneName}`);
-    }
-    const stageZone = stageZones.find((zone) => zoneName.endsWith(`.${zone}`));
-    if (stageZone) {
-      throw new NamespaceError(
-        `zone "${zoneName}" is a name inside the stage zone ${stageZone}: name ${stageZone} as the zone of "${hostname}"`
-      );
-    }
-    const below = hostname === zoneName ? [] : hostname.slice(0, -zoneName.length - 1).split('.');
-    if (below.some((label) => label.includes('-'))) {
-      throw new NamespaceError(
-        `hostname "${hostname}" is shaped like a stage hostname (<kind>-<product>[-<suffix>].<apex>): ` +
-          'a custom hostname has no hyphen below its zone'
-      );
-    }
+    assertCustomHostname(hostname, zoneName, stageZones);
   }
 
   /** Postgres database name: `<product>_stg`, `<product>_prd` or `<product>_pr_<n>`, dashes as underscores. */
