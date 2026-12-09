@@ -4,7 +4,8 @@ name: CI
 # Every PR and every push to main: the toolkit's site-ci.yml runs verify and cms-build on Ubicloud, with no secret
 # besides GITHUB_TOKEN. Replace 0000000000000000000000000000000000000000 with the toolkit commit tagged
 # @pebbletech/infra@<the version infra/ installs>. The checks show as `ci / verify` and `ci / cms-build`: name those in
-# the branch's required checks.
+# the branch's required checks. The CMS migration check is @pebbletech/cms-site's `pebble-site-guard cms-migrations`,
+# run with `pnpm exec`: the site lists @pebbletech/cms-site as a dependency (no scripts/check-cms-migrations.sh).
 
 on:
   push:

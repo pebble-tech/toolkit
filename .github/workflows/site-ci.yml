@@ -71,16 +71,17 @@ jobs:
         run: pnpm verify
 
       # On a throwaway database: main's migrations, then this branch's, then fail if the collections and the committed
-      # migrations disagree. On a push to main, the commit before the push is the base.
+      # migrations disagree. On a push to main, the commit before the push is the base. The check is @pebbletech/cms-site's
+      # pebble-site-guard (CMS app in apps/cms), so the site lists @pebbletech/cms-site as a dependency.
       - name: CMS migrations apply on top of main's and match the collections
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         # Only a branch's first push (before = all zeros) has no base; any other base must exist, or the check fails.
         run: |
           if [ "$BASE_SHA" = 0000000000000000000000000000000000000000 ]; then
-            bash scripts/check-cms-migrations.sh
+            pnpm exec pebble-site-guard cms-migrations
           else
-            bash scripts/check-cms-migrations.sh "$BASE_SHA"
+            pnpm exec pebble-site-guard cms-migrations "$BASE_SHA"
           fi
 
       # The site's build fails on Next.js or Payload in its module graph (the plugin in apps/marketing/vite.config.ts),

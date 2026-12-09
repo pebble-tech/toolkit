@@ -444,7 +444,15 @@ const PINNED: Record<string, string> = {
 };
 
 /**
- * The golden with the two named differences written in. CI's action tags become their pinned shas. bfa-web's own
+ * The sites' CMS migration check was their own scripts/check-cms-migrations.sh; the shared site-ci.yml runs
+ * @pebbletech/cms-site's pebble-site-guard instead (same base argument, same apps/cms), since adopting sites delete it.
+ */
+const SITE_SCRIPT = 'bash scripts/check-cms-migrations.sh';
+const GUARD = 'pnpm exec pebble-site-guard cms-migrations';
+
+/**
+ * The golden with the three named differences written in. CI's action tags become their pinned shas. The site's
+ * migration script becomes pebble-site-guard cms-migrations. bfa-web's own
  * "Install Chromium for the browser tests" step becomes the shared "Site setup before verify" step, at the same place
  * (after the install, before verify), running the same command from its caller's verify-setup: its browser test still
  * gets Chromium.
@@ -455,6 +463,8 @@ function expected(site: Site, file: File): Rendered {
   for (const job of Object.values(golden.jobs)) {
     job.steps = (job.steps as Record<string, any>[]).map((step) => {
       if (step.uses && PINNED[step.uses]) return { ...step, uses: PINNED[step.uses] };
+      if (typeof step.run === 'string' && step.run.includes(SITE_SCRIPT))
+        return { ...step, run: step.run.replaceAll(SITE_SCRIPT, GUARD) };
       if (step.name !== 'Install Chromium for the browser tests') return step;
       return {
         name: 'Site setup before verify',
@@ -468,6 +478,41 @@ function expected(site: Site, file: File): Rendered {
 }
 
 const CASES = (Object.keys(SITES) as Site[]).flatMap((site) => FILES.map((file) => [site, file] as const));
+
+describe('the shared workflows run nothing from the site', () => {
+  const SHARED_FILES = [
+    'site-ci.yml',
+    'site-deploy-staging.yml',
+    'site-deploy-production.yml',
+    'site-preview-production.yml',
+  ];
+
+  // A site that adopts @pebbletech/cms-site deletes its scripts/ copies; a shared workflow calling one breaks there.
+  test.each(SHARED_FILES)('%s references no site-local scripts/ file', (file) => {
+    const code = readFileSync(join(SHARED, file), 'utf8')
+      .split('\n')
+      .filter((line) => !/^\s*#/.test(line))
+      .join('\n');
+    expect(code.match(/(?:^|[\s"'=(/.])scripts\/[\w.-]+/gm) ?? []).toEqual([]);
+  });
+
+  test('CI checks the CMS migrations with pebble-site-guard, with the base and on a first push without it', () => {
+    const ci = parse(readFileSync(join(SHARED, 'site-ci.yml'), 'utf8')) as Record<string, any>;
+    const step = (ci.jobs.verify.steps as Record<string, any>[]).find(
+      (s) => s.name === "CMS migrations apply on top of main's and match the collections"
+    )!;
+    expect(step.run).toBe(
+      [
+        'if [ "$BASE_SHA" = 0000000000000000000000000000000000000000 ]; then',
+        `  ${GUARD}`,
+        'else',
+        `  ${GUARD} "$BASE_SHA"`,
+        'fi',
+        '',
+      ].join('\n')
+    );
+  });
+});
 
 describe('compat goldens: the stubs and the shared workflows run what each site ran', () => {
   test.each(CASES)("the golden is %s's own %s", (site, file) => {
