@@ -72,7 +72,7 @@ jobs:
 
       # On a throwaway database: main's migrations, then this branch's, then fail if the collections and the committed
       # migrations disagree. On a push to main, the commit before the push is the base. The check is @pebbletech/cms-site's
-      # pebble-site-guard (CMS app in apps/cms), so the site lists @pebbletech/cms-site as a dependency.
+      # pebble-site-guard (CMS app in apps/cms), run from the root: the site's root package.json lists @pebbletech/cms-site.
       - name: CMS migrations apply on top of main's and match the collections
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
