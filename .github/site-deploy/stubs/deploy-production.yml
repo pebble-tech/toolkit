@@ -33,6 +33,9 @@ jobs:
       toolkit-ref: '0000000000000000000000000000000000000000'
       product: basesite
       stamp-create-api-key: false
+      # Build-time env for the site build only: public values (a key here sits in this file, never a secret), plain
+      # strings. Uncomment to set one.
+      # build-env: '{"VITE_POSTHOG_KEY":"phc_..."}'
     # Passed by name, never `secrets: inherit`: the values live in the production environment.
     secrets:
       AWS_DEPLOY_ROLE_ARN: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
