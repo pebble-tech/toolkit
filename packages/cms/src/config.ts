@@ -302,8 +302,11 @@ function storagePlugins(
 
 // Where the size of the file as it arrived is kept for the request: Payload replaces `data.filesize` with the size of
 // the resized or re-encoded copy before `beforeChange` runs. A request can run several operations, one inside another
-// (a hook that writes), so each operation pushes its own entry (its file's size, or undefined without a file) and pops
-// it when it ends: a later operation never sees an earlier one's size, and a nested one leaves the outer one's alone.
+// (a hook that writes), so each operation pushes an entry (its collection, and its file's size or undefined without a
+// file) and removes it when it ends: a later operation never sees an earlier one's size, and a nested one leaves the
+// outer one's alone. Payload skips `afterOperation` when an operation throws, so a failed operation (one a hook
+// catches) leaves its entry behind; reading the last entry of the operation's own collection keeps that entry from
+// being taken for an outer upload in another collection's.
 const ORIGINAL_SIZE = 'pebbletechUploadOriginalSize';
 
 /**
@@ -313,19 +316,26 @@ const ORIGINAL_SIZE = 'pebbletechUploadOriginalSize';
  */
 function capUploads(collection: CollectionConfig, uploadCap: UploadCap): CollectionConfig {
   if (!collection.upload) return collection;
-  const sizes = (req: PayloadRequest) => (req.context[ORIGINAL_SIZE] ??= []) as (number | undefined)[];
+  const entries = (req: PayloadRequest) =>
+    (req.context[ORIGINAL_SIZE] ??= []) as { slug: string; size: number | undefined }[];
+  const ownIndex = (all: { slug: string }[]) => {
+    for (let i = all.length - 1; i >= 0; i--) if (all[i]!.slug === collection.slug) return i;
+    return -1;
+  };
   const remember: CollectionBeforeOperationHook = ({ args, req }) => {
-    sizes(req).push(req.file?.size);
+    entries(req).push({ slug: collection.slug, size: req.file?.size });
     return args;
   };
-  // An operation that fails never gets here; its entry stays, and the next operation's own entry is on top of it.
   const forget: CollectionAfterOperationHook = ({ result, req }) => {
-    sizes(req).pop();
+    const all = entries(req);
+    const own = ownIndex(all);
+    if (own !== -1) all.splice(own, 1);
     return result;
   };
   const hook: CollectionBeforeChangeHook = ({ data, req }) => {
     const { filesize, mimeType } = data as { filesize?: unknown; mimeType?: unknown };
-    const size = sizes(req).at(-1) ?? filesize;
+    const all = entries(req);
+    const size = all[ownIndex(all)]?.size ?? filesize;
     if (typeof size === 'number' && typeof mimeType === 'string') {
       const cap = uploadCap(collection.slug, mimeType);
       if (size > cap) {

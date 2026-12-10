@@ -163,7 +163,10 @@ async function startSite(name: string, options: { mediaVideo?: boolean | { maxBy
             beforeValidate: [
               async ({ data, req }) => {
                 if (nestedMediaId !== undefined) {
-                  await req.payload.update({ collection: 'media', id: nestedMediaId, data: { alt: 'nested' }, req });
+                  // A write that fails and is caught: the operation never ends cleanly, and the upload goes on.
+                  await req.payload
+                    .update({ collection: 'media', id: nestedMediaId, data: { alt: 'nested' }, req })
+                    .catch(() => undefined);
                 }
                 return data;
               },
@@ -336,22 +339,32 @@ describe.skipIf(skipped)('video in the media collection, uploaded through the CM
     expect(res.status).toBe(201);
   });
 
-  test('an operation a hook runs on the same request does not clear the size of the upload around it', async () => {
-    const image = await upload(on, 'media', PNG, 'image/png', 'nested.png');
-    nestedMediaId = (JSON.parse(image.text).doc as { id: number }).id;
-    try {
-      const size = 2400;
-      const big = await sharp(randomBytes(size * size * 3), { raw: { width: size, height: size, channels: 3 } })
-        .png({ compressionLevel: 0 })
-        .toBuffer();
-      // Over the image cap as it arrived, under it once Payload shrinks it: the nested media update must not hide that.
-      const res = await upload(on, 'thumbs', big, 'image/png', 'big.png');
-      expect(res.status).toBe(400);
-      expect(res.text).toContain('Exceeded file size limit');
-    } finally {
-      nestedMediaId = undefined;
+  // `nestedMediaId` names a document that exists or one that does not: the nested write succeeds or fails.
+  test.each([
+    [
+      'succeeds',
+      async () =>
+        (JSON.parse((await upload(on, 'media', PNG, 'image/png', 'nested.png')).text).doc as { id: number }).id,
+    ],
+    ['fails', async () => 987654321],
+  ])(
+    'a media write a hook runs on the same request, which %s, does not clear the size of the upload around it',
+    async (_outcome, id) => {
+      nestedMediaId = await id();
+      try {
+        const size = 2400;
+        const big = await sharp(randomBytes(size * size * 3), { raw: { width: size, height: size, channels: 3 } })
+          .png({ compressionLevel: 0 })
+          .toBuffer();
+        // Over the image cap as it arrived, under it once Payload shrinks it: the nested media update must not hide that.
+        const res = await upload(on, 'thumbs', big, 'image/png', 'big.png');
+        expect(res.status).toBe(400);
+        expect(res.text).toContain('Exceeded file size limit');
+      } finally {
+        nestedMediaId = undefined;
+      }
     }
-  });
+  );
 
   test('a size remembered from one operation on a request is not used by a later operation that has no file', async () => {
     // One request carries several operations (a hook or an endpoint that writes more than once): `req.context` is shared.
