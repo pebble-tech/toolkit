@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
 import { Readable, Writable } from 'node:stream';
-import { getPayload, handleEndpoints, type Payload, type Plugin, type SanitizedConfig } from 'payload';
+import { createLocalReq, getPayload, handleEndpoints, type Payload, type Plugin, type SanitizedConfig } from 'payload';
 import pg from 'pg';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
@@ -62,16 +62,48 @@ async function sql(database: string, query: string): Promise<void> {
   }
 }
 
+// R2 as the AWS SDK reaches it: its HTTPS request, answered from memory. A PUT is kept by path and recorded; a GET is
+// answered from what is kept (with a Range, the slice asked for), 404 otherwise. `kept` is also where a test stands in
+// for the browser's own PUT to a signed URL.
+const kept = new Map<string, Buffer<ArrayBufferLike>>();
+const keptTypes = new Map<string, string>();
+
 function fakeR2(): { puts: string[]; restore: () => void } {
   const puts: string[] = [];
   const spy = vi.spyOn(https, 'request').mockImplementation(((options: https.RequestOptions, onResponse: never) => {
+    const chunks: Buffer[] = [];
     const request = new Writable({
-      write(_chunk, _encoding, done) {
+      write(chunk: Buffer, _encoding, done) {
+        chunks.push(chunk);
         done();
       },
       final(done) {
-        if (options.method === 'PUT') puts.push(String(options.path).split('?')[0]!);
-        const response = Object.assign(Readable.from([]), { statusCode: 200, statusMessage: 'OK', headers: {} });
+        const path = String(options.path).split('?')[0]!;
+        let status = 200;
+        let body: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+        const headers: Record<string, string> = {};
+        if (options.method === 'PUT') {
+          puts.push(path);
+          kept.set(path, Buffer.concat(chunks));
+          keptTypes.set(path, String((options.headers as Record<string, unknown>)?.['content-type'] ?? ''));
+        } else if (options.method === 'GET' || options.method === 'HEAD') {
+          const object = kept.get(path);
+          const range = /^bytes=(\d+)-(\d*)$/.exec(String((options.headers as Record<string, unknown>)?.range ?? ''));
+          if (!object) status = 404;
+          else if (range) {
+            const end = range[2] ? Number(range[2]) : object.length - 1;
+            body = object.subarray(Number(range[1]), end + 1);
+            status = 206;
+            headers['content-range'] = `bytes ${range[1]}-${Number(range[1]) + body.length - 1}/${object.length}`;
+          } else body = object;
+          headers['content-length'] = String(body.length);
+          if (keptTypes.get(path)) headers['content-type'] = keptTypes.get(path)!;
+        }
+        const response = Object.assign(Readable.from(body.length ? [body] : []), {
+          statusCode: status,
+          statusMessage: status === 404 ? 'Not Found' : 'OK',
+          headers,
+        });
         (onResponse as (res: unknown) => void)(response);
         done();
       },
@@ -284,6 +316,88 @@ describe.skipIf(skipped)('video in the media collection, uploaded through the CM
   test('a video of exactly the cap is accepted through the CMS', async () => {
     const res = await upload(on, 'media', mp4(DEFAULT_MAX_VIDEO_BYTES), 'video/mp4', 'exact.mp4');
     expect(res.status).toBe(201);
+  });
+
+  test('a size remembered from one operation on a request is not used by a later operation that has no file', async () => {
+    // One request carries several operations (a hook or an endpoint that writes more than once): `req.context` is shared.
+    const image = await upload(on, 'media', PNG, 'image/png', 'small.png');
+    const { id } = JSON.parse(image.text).doc as { id: number };
+    const req = await createLocalReq({}, on.payload);
+    const r2 = fakeR2();
+    try {
+      // The first operation uploads a 15 MB video, so the request now remembers 15 MB.
+      const big = mp4(15 * MB);
+      await on.payload.create({
+        collection: 'media',
+        data: { alt: 'video' },
+        file: { data: big, mimetype: 'video/mp4', name: 'remembered.mp4', size: big.length },
+        req,
+      });
+      // The second changes the alt text of the small image: no file, so the size left by the first is not its size.
+      const updated = await on.payload.update({ collection: 'media', id, data: { alt: 'renamed' }, req });
+      expect(updated.alt).toBe('renamed');
+    } finally {
+      r2.restore();
+    }
+  });
+
+  // The signed path end to end: Payload signs a PUT for the declared type and size, the browser PUTs to R2 (here the
+  // test does, into the fake), then creates the document by naming the uploaded object. Payload reads the object back
+  // from R2 and checks its real bytes.
+  const signedUpload = async (body: Buffer, mimeType: string, filename: string) => {
+    const signed = await handleEndpoints({
+      config: on.config,
+      request: new Request('http://localhost:3000/api/storage-s3-generate-signed-url', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: on.auth },
+        body: JSON.stringify({ collectionSlug: 'media', filename, mimeType, filesize: body.length }),
+      }),
+    });
+    expect(signed.status).toBe(200);
+    const { url, clientUploadContext } = (await signed.json()) as { url: string; clientUploadContext: unknown };
+    const key = new URL(url).pathname;
+    kept.set(key, body);
+    keptTypes.set(key, mimeType);
+    const form = new FormData();
+    form.append('file', JSON.stringify({ filename, mimeType, size: body.length, clientUploadContext }));
+    form.append('_payload', JSON.stringify({ alt: 'x', filename, mimeType, filesize: body.length }));
+    const r2 = fakeR2();
+    try {
+      const created = await handleEndpoints({
+        config: on.config,
+        request: new Request('http://localhost:3000/api/media', {
+          method: 'POST',
+          headers: { authorization: on.auth },
+          body: form,
+        }),
+      });
+      return { status: created.status, text: await created.text(), key };
+    } finally {
+      r2.restore();
+    }
+  };
+
+  test('a real MP4 signed, PUT and created is stored as a video', async () => {
+    const created = await signedUpload(mp4(), 'video/mp4', 'real.mp4');
+    expect(created.status).toBe(201);
+    expect(JSON.parse(created.text).doc.mimeType).toBe('video/mp4');
+  });
+
+  test('a PNG declared as a 15 MB video is signed, then refused when the document is created', async () => {
+    const created = await signedUpload(paddedPng(15 * MB), 'video/mp4', 'disguised.mp4');
+    // Payload read the object back, saw a PNG, and held it to the image cap.
+    expect(created.status).toBe(400);
+    expect(created.text).toContain('Exceeded file size limit');
+    // The refusal does not delete what the browser already PUT: it stays in the bucket.
+    expect(kept.has(created.key)).toBe(true);
+  });
+
+  test('an SVG declared as a video is signed, then refused when the document is created', async () => {
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>');
+    const created = await signedUpload(svg, 'video/mp4', 'script.mp4');
+    expect(created.text).toContain('is not allowed');
+    expect(created.status).toBe(400);
+    expect(kept.has(created.key)).toBe(true);
   });
 });
 

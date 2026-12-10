@@ -310,8 +310,8 @@ const ORIGINAL_SIZE = 'pebbletechUploadOriginalSize';
 function capUploads(collection: CollectionConfig, uploadCap: UploadCap): CollectionConfig {
   if (!collection.upload) return collection;
   const remember: CollectionBeforeOperationHook = ({ args, req }) => {
-    const size = req.file?.size;
-    if (typeof size === 'number') req.context[ORIGINAL_SIZE] = size;
+    // Set on every operation, so one with no file cannot read the size an earlier operation on the request left.
+    req.context[ORIGINAL_SIZE] = req.file?.size;
     return args;
   };
   const hook: CollectionBeforeChangeHook = ({ data, req }) => {
