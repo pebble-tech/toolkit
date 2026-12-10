@@ -86,6 +86,10 @@ function fakeR2(): { puts: string[]; restore: () => void } {
           puts.push(path);
           kept.set(path, Buffer.concat(chunks));
           keptTypes.set(path, String((options.headers as Record<string, unknown>)?.['content-type'] ?? ''));
+        } else if (options.method === 'DELETE') {
+          kept.delete(path);
+          keptTypes.delete(path);
+          status = 204;
         } else if (options.method === 'GET' || options.method === 'HEAD') {
           const object = kept.get(path);
           const range = /^bytes=(\d+)-(\d*)$/.exec(String((options.headers as Record<string, unknown>)?.range ?? ''));
@@ -381,6 +385,15 @@ describe.skipIf(skipped)('video in the media collection, uploaded through the CM
     const created = await signedUpload(mp4(), 'video/mp4', 'real.mp4');
     expect(created.status).toBe(201);
     expect(JSON.parse(created.text).doc.mimeType).toBe('video/mp4');
+    // The fake sees a delete: removing the document removes its object, so a refused upload staying put is observed.
+    expect(kept.has(created.key)).toBe(true);
+    const r2 = fakeR2();
+    try {
+      await on.payload.delete({ collection: 'media', id: JSON.parse(created.text).doc.id });
+    } finally {
+      r2.restore();
+    }
+    expect(kept.has(created.key)).toBe(false);
   });
 
   test('a PNG declared as a 15 MB video is signed, then refused when the document is created', async () => {
