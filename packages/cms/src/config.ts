@@ -3,14 +3,27 @@ import { lexicalEditor } from '@payloadcms/richtext-lexical';
 import { s3Storage } from '@payloadcms/storage-s3';
 import { randomBytes } from 'node:crypto';
 import { APIError, buildConfig } from 'payload';
-import type { CollectionConfig, Config, GlobalConfig, PayloadHandler, Plugin, SanitizedConfig } from 'payload';
+import type {
+  CollectionBeforeChangeHook,
+  CollectionBeforeOperationHook,
+  CollectionConfig,
+  Config,
+  GlobalConfig,
+  PayloadHandler,
+  Plugin,
+  SanitizedConfig,
+} from 'payload';
 import { validateMimeType } from 'payload/shared';
 
 import { createLevelSplitDestination } from './logger.js';
-import { MEDIA_SLUG, createMediaCollection } from './media.js';
+import { MEDIA_SLUG, MEDIA_VIDEO_MIME_TYPES, createMediaCollection } from './media.js';
 import { USERS_SLUG, createUsersCollection } from './users.js';
 
 export const DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+export const DEFAULT_MAX_VIDEO_BYTES = 20 * 1024 * 1024;
+// Payload's default for the size of a whole multipart request, and the room left above one file for the other fields.
+const PAYLOAD_DEFAULT_REQUEST_SIZE_LIMIT = 50 * 1024 * 1024;
+const MULTIPART_OVERHEAD_BYTES = 1024 * 1024;
 export const CMS_SCHEMA = 'cms';
 const MIN_SECRET_LENGTH = 32;
 // Placeholders published in templates (the base-site skeleton, create-payload-app's .env.example): never a real secret.
@@ -50,6 +63,13 @@ export interface CmsConfigOptions {
   storageCollections?: (string | { slug: string; clientUploads: false })[];
   /** Largest file accepted, in bytes, both in a signed R2 upload URL and in an upload through the CMS. Default 10 MB. */
   maxUploadBytes?: number;
+  /**
+   * Opt in to video in the media collection: `video/mp4` and `video/webm` are accepted besides the images, nothing else
+   * (no SVG, no QuickTime or AVI). `true` allows videos up to 20 MB; `{ maxBytes }` sets that cap. The video cap holds
+   * only for those two types in media: images, and every other upload collection, keep `maxUploadBytes`, in a signed
+   * R2 upload URL and in an upload through the CMS alike. Default off: media accepts raster images only.
+   */
+  mediaVideo?: boolean | { maxBytes?: number };
   /** Where `payload generate:types` writes, such as `packages/content/src/payload-types.ts`. */
   typesOutputFile?: string;
   /** `admin.importMap.baseDir`, normally the directory of `payload.config.ts`. */
@@ -124,6 +144,9 @@ function storageFromEnv(): R2StorageOptions | undefined {
   throw new Error(`R2 storage needs ${missing.join(', ')} (NODE_ENV=${process.env.NODE_ENV ?? 'unset'})`);
 }
 
+/** The largest file, in bytes, a collection accepts of a MIME type. */
+type UploadCap = (collectionSlug: string, mimeType: string) => number;
+
 const SIGNED_URL_PATH = '/storage-s3-generate-signed-url';
 
 /**
@@ -132,7 +155,7 @@ const SIGNED_URL_PATH = '/storage-s3-generate-signed-url';
  * PUT to R2 too, so nothing but the listed types reaches the public media origin.
  */
 const signOnlyAllowedTypes =
-  (serverOnly: ReadonlySet<string>): Plugin =>
+  (serverOnly: ReadonlySet<string>, uploadCap?: UploadCap): Plugin =>
   (config) => ({
     ...config,
     endpoints: (config.endpoints ?? []).map((endpoint) => {
@@ -151,6 +174,14 @@ const signOnlyAllowedTypes =
             `File type ${JSON.stringify(body.mimeType)} is not allowed for ${String(body.collectionSlug)}`,
             400
           );
+        }
+        if (uploadCap) {
+          const cap = uploadCap(String(body.collectionSlug), body.mimeType);
+          const size = (body as { filesize?: unknown }).filesize;
+          // The signed PUT is bound to the declared length, so this is the byte cap of the upload itself.
+          if (typeof size !== 'number' || !(size <= cap)) {
+            throw new APIError(`Exceeded file size limit for ${String(body.collectionSlug)}. Limit: ${cap} bytes`, 400);
+          }
         }
         req.json = () => Promise.resolve(body);
         return sign(req);
@@ -249,7 +280,8 @@ function storedBeforeOwnHooks(slugs: string[], plugin: Plugin): Plugin {
 // signing route or browser upload handler for its collections, so they upload through the CMS only.
 function storagePlugins(
   storage: R2StorageOptions,
-  entries: NonNullable<CmsConfigOptions['storageCollections']>
+  entries: NonNullable<CmsConfigOptions['storageCollections']>,
+  uploadCap?: UploadCap
 ): Plugin[] {
   const serverOnly = entries.filter((entry) => typeof entry === 'object').map((entry) => entry.slug);
   if (serverOnly.includes(MEDIA_SLUG)) {
@@ -262,8 +294,64 @@ function storagePlugins(
   return [
     r2Plugin(storage, endpoint, [MEDIA_SLUG, ...signed], true),
     ...(serverOnly.length > 0 ? [r2Plugin(storage, endpoint, serverOnly, false, true)] : []),
-    signOnlyAllowedTypes(new Set(serverOnly)),
+    signOnlyAllowedTypes(new Set(serverOnly), uploadCap),
   ];
+}
+
+// Where the size of the file as it arrived is kept for the request: Payload replaces `data.filesize` with the size of
+// the resized or re-encoded copy before `beforeChange` runs.
+const ORIGINAL_SIZE = 'pebbletechUploadOriginalSize';
+
+/**
+ * Holds the per-type cap for an upload through the CMS. Payload's own limit is the larger cap, and it has already
+ * detected the file's real type by the time `beforeChange` runs, so a file cannot pick its cap by what it claims. The
+ * cap is checked against the bytes that arrived, not against a smaller copy Payload made of them.
+ */
+function capUploads(collection: CollectionConfig, uploadCap: UploadCap): CollectionConfig {
+  if (!collection.upload) return collection;
+  const remember: CollectionBeforeOperationHook = ({ args, req }) => {
+    const size = req.file?.size;
+    if (typeof size === 'number') req.context[ORIGINAL_SIZE] = size;
+    return args;
+  };
+  const hook: CollectionBeforeChangeHook = ({ data, req }) => {
+    const { filesize, mimeType } = data as { filesize?: unknown; mimeType?: unknown };
+    const size = req.context[ORIGINAL_SIZE] ?? filesize;
+    if (typeof size === 'number' && typeof mimeType === 'string') {
+      const cap = uploadCap(collection.slug, mimeType);
+      if (size > cap) {
+        throw new APIError(`Exceeded file size limit for ${collection.slug}. Limit: ${cap} bytes`, 400);
+      }
+    }
+    return data;
+  };
+  return {
+    ...collection,
+    hooks: {
+      ...collection.hooks,
+      beforeOperation: [remember, ...(collection.hooks?.beforeOperation ?? [])],
+      beforeChange: [hook, ...(collection.hooks?.beforeChange ?? [])],
+    },
+  };
+}
+
+// Runs after every other plugin, so an upload collection a plugin adds gets the cap too, with the hooks it brought.
+const capAllUploads =
+  (uploadCap: UploadCap): Plugin =>
+  (config) => ({
+    ...config,
+    collections: config.collections?.map((collection) => capUploads(collection, uploadCap)),
+  });
+
+// With per-type caps, Payload's own limits must let the largest allowed file through, so the per-type check decides.
+// Its multipart parser stops a file that reaches `fileSize` exactly, so one byte more is allowed, and the whole
+// request may be larger than Payload's 50 MiB default when the video cap is: the file plus a megabyte of form fields.
+function uploadLimits(fileSize: number, perType: boolean): NonNullable<Config['upload']> {
+  if (!perType) return { limits: { fileSize } };
+  return {
+    limits: { fileSize: fileSize + 1 },
+    requestSizeLimit: Math.max(PAYLOAD_DEFAULT_REQUEST_SIZE_LIMIT, fileSize + MULTIPART_OVERHEAD_BYTES),
+  };
 }
 
 /**
@@ -279,6 +367,18 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
   if (!Number.isSafeInteger(maxUploadBytes) || maxUploadBytes <= 0) {
     throw new Error('maxUploadBytes must be a positive whole number of bytes');
   }
+  const video = options.mediaVideo ?? false;
+  const maxVideoBytes =
+    typeof video === 'object' ? (video.maxBytes ?? DEFAULT_MAX_VIDEO_BYTES) : DEFAULT_MAX_VIDEO_BYTES;
+  if (!Number.isSafeInteger(maxVideoBytes) || maxVideoBytes <= 0) {
+    throw new Error('mediaVideo.maxBytes must be a positive whole number of bytes');
+  }
+  // Payload has one cap for every upload (`upload.limits.fileSize`), so with video on it must be the larger one, and the
+  // per-type caps below hold the rest: a video's cap never applies to an image or to another collection.
+  const uploadCap: UploadCap | undefined = video
+    ? (slug, mimeType) =>
+        slug === MEDIA_SLUG && MEDIA_VIDEO_MIME_TYPES.includes(mimeType) ? maxVideoBytes : maxUploadBytes
+    : undefined;
   const locales = options.locales ?? ['en'];
   if (locales.length === 0) throw new Error('locales must name at least one locale');
   const storage = options.storage ?? storageFromEnv();
@@ -297,7 +397,7 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
     },
     collections: [
       createUsersCollection({ serviceRoles: options.serviceRoles, peopleOnly: options.usersArePeopleOnly ?? true }),
-      createMediaCollection(),
+      createMediaCollection({ video: Boolean(video) }),
       ...(options.collections ?? []),
     ],
     globals: options.globals,
@@ -315,7 +415,7 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
       declare: false,
       ...(options.typesOutputFile ? { outputFile: options.typesOutputFile } : {}),
     },
-    upload: { limits: { fileSize: maxUploadBytes } },
+    upload: uploadLimits(uploadCap ? Math.max(maxUploadBytes, maxVideoBytes) : maxUploadBytes, Boolean(uploadCap)),
     db: postgresAdapter({
       schemaName: CMS_SCHEMA,
       push: options.schemaPush ?? false,
@@ -325,8 +425,9 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
     sharp: options.sharp,
     telemetry: options.telemetry ?? false,
     plugins: [
-      ...(storage ? storagePlugins(storage, options.storageCollections ?? []) : []),
+      ...(storage ? storagePlugins(storage, options.storageCollections ?? [], uploadCap) : []),
       ...(options.plugins ?? []),
+      ...(uploadCap ? [capAllUploads(uploadCap)] : []),
     ],
   });
 }

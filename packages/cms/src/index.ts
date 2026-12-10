@@ -13,7 +13,7 @@ export {
   publishedOrPreview,
   submissionAccess,
 } from './access.js';
-export { CMS_SCHEMA, DEFAULT_MAX_UPLOAD_BYTES, createCmsConfig } from './config.js';
+export { CMS_SCHEMA, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_VIDEO_BYTES, createCmsConfig } from './config.js';
 export type { CmsConfigOptions, R2StorageOptions } from './config.js';
 export { FIRST_USER_PATHS, closeFirstAdminDoor, normalisePath } from './first-admin-proxy.js';
 export { MEDIA_MIME_TYPES, MEDIA_SLUG, createMediaCollection } from './media.js';

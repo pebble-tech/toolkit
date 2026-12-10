@@ -1,7 +1,8 @@
 import type { PostgresAdapter } from '@payloadcms/db-postgres';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 
-import { DEFAULT_MAX_UPLOAD_BYTES, createCmsConfig } from './index.js';
+import { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_VIDEO_BYTES, createCmsConfig } from './index.js';
+import type { CmsConfigOptions } from './index.js';
 
 const strong = 'p'.repeat(40);
 const r2 = { bucket: 'bfa-media', accountId: 'acct', accessKeyId: 'AKID', secretAccessKey: 'shh' };
@@ -275,5 +276,138 @@ describe('site policy', () => {
   test('telemetry is off unless asked for', async () => {
     expect((await createCmsConfig()).telemetry).toBe(false);
     expect((await createCmsConfig({ telemetry: true })).telemetry).toBe(true);
+  });
+});
+
+describe('video in media', () => {
+  const MB = 1024 * 1024;
+  let count = 0;
+  // The real signing endpoint of a built config, asked for a signed PUT. Signing makes no network call.
+  const sign = async (
+    mediaVideo: CmsConfigOptions['mediaVideo'],
+    body: { collectionSlug?: string; filename: string; mimeType: string; filesize: number }
+  ) => {
+    count += 1;
+    const config = await createCmsConfig({
+      mediaVideo,
+      collections: [{ slug: 'docs', upload: { mimeTypes: ['video/mp4', 'image/png'] }, fields: [] }],
+      storageCollections: ['docs'],
+      storage: { ...r2, bucket: `video-bucket-${count}` },
+    });
+    const collections = Object.fromEntries(
+      config.collections.map((collection) => [collection.slug, { config: collection }])
+    );
+    const req = {
+      user: { id: 1, role: 'editor' },
+      json: () => Promise.resolve({ collectionSlug: 'media', ...body }),
+      payload: { config, collections, db: { findOne: () => Promise.resolve(null) } },
+    };
+    const endpoint = config.endpoints.find((e) => e.path === '/storage-s3-generate-signed-url')!;
+    const response = await Promise.resolve(endpoint.handler(req as never)).catch(
+      (error: { status?: number; message: string }) => error
+    );
+    return response instanceof Response
+      ? {
+          status: response.status,
+          json: (await response.json()) as { headers: Record<string, string>; message?: string },
+        }
+      : { status: response.status ?? 500, json: { headers: {}, message: response.message } };
+  };
+  const mp4 = (filesize: number, collectionSlug = 'media') => ({
+    collectionSlug,
+    filename: 'clip.mp4',
+    mimeType: 'video/mp4',
+    filesize,
+  });
+  const png = (filesize: number, collectionSlug = 'media') => ({
+    collectionSlug,
+    filename: 'a.png',
+    mimeType: 'image/png',
+    filesize,
+  });
+
+  test('by default media lists raster images only and every upload is capped at 10 MB', async () => {
+    const config = await createCmsConfig({ storage: r2 });
+    const upload = config.collections.find((collection) => collection.slug === 'media')!.upload;
+    expect(upload && typeof upload === 'object' ? upload.mimeTypes : []).not.toContain('video/mp4');
+    expect(config.upload.limits?.fileSize).toBe(DEFAULT_MAX_UPLOAD_BYTES);
+  });
+
+  test('by default a signed upload of an MP4 is refused, whatever its size', async () => {
+    for (const size of [100, 15 * MB]) {
+      const res = await sign(undefined, mp4(size));
+      expect(res.status).toBe(400);
+      expect(JSON.stringify(res.json)).toContain('is not allowed for media');
+    }
+  });
+
+  test('with video on, media lists MP4 and WebM beside the images and nothing else', async () => {
+    const config = await createCmsConfig({ storage: r2, mediaVideo: true });
+    const upload = config.collections.find((collection) => collection.slug === 'media')!.upload;
+    expect(upload && typeof upload === 'object' ? upload.mimeTypes : []).toEqual([
+      'image/avif',
+      'image/gif',
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+      'video/mp4',
+      'video/webm',
+    ]);
+    expect(DEFAULT_MAX_VIDEO_BYTES).toBe(20 * MB);
+    // One byte over: the multipart parser stops a file that reaches the limit, and the per-type check holds the cap.
+    expect(config.upload.limits?.fileSize).toBe(20 * MB + 1);
+  });
+
+  test('with video on, a signed upload of an MP4 or a WebM is accepted, up to 20 MB', async () => {
+    for (const [mimeType, filename] of [
+      ['video/mp4', 'clip.mp4'],
+      ['video/webm', 'clip.webm'],
+    ]) {
+      for (const filesize of [100, 15 * MB, 20 * MB]) {
+        const res = await sign(true, { filename, mimeType, filesize });
+        expect([mimeType, filesize, res.status]).toEqual([mimeType, filesize, 200]);
+        expect(res.json.headers['Content-Length']).toBe(String(filesize));
+      }
+    }
+  });
+
+  test('with video on, a signed video above 20 MB is refused and an image stays at 10 MB', async () => {
+    expect((await sign(true, mp4(20 * MB + 1))).status).toBe(400);
+    expect((await sign(true, png(10 * MB))).status).toBe(200);
+    const over = await sign(true, png(10 * MB + 1));
+    expect(over.status).toBe(400);
+    expect(JSON.stringify(over.json)).toContain('Exceeded file size limit');
+    // Another upload collection keeps the image cap too, even for a type it lists.
+    expect((await sign(true, mp4(15 * MB, 'docs'))).status).toBe(400);
+    expect((await sign(true, mp4(10 * MB, 'docs'))).status).toBe(200);
+  });
+
+  test('with video on, a signed upload of SVG, QuickTime or AVI is still refused', async () => {
+    for (const [filename, mimeType] of [
+      ['x.svg', 'image/svg+xml'],
+      ['x.mov', 'video/quicktime'],
+      ['x.avi', 'video/x-msvideo'],
+    ]) {
+      expect((await sign(true, { filename, mimeType, filesize: 100 })).status).toBe(400);
+    }
+  });
+
+  test('the video cap is an option, and a signed upload holds to it', async () => {
+    expect((await sign({ maxBytes: 5 * MB }, mp4(5 * MB))).status).toBe(200);
+    expect((await sign({ maxBytes: 5 * MB }, mp4(5 * MB + 1))).status).toBe(400);
+    // A video cap below the image cap never lowers images, and never raises them.
+    expect((await sign({ maxBytes: 5 * MB }, png(10 * MB))).status).toBe(200);
+    expect((await sign({ maxBytes: 40 * MB }, png(10 * MB + 1))).status).toBe(400);
+    expect(() => createCmsConfig({ mediaVideo: { maxBytes: 0 } })).toThrow('mediaVideo.maxBytes');
+  });
+
+  test("Payload's request-size ceiling grows with a large video cap and stays bounded", async () => {
+    const small = await createCmsConfig({ storage: r2, mediaVideo: true });
+    expect(small.upload.requestSizeLimit).toBe(50 * MB);
+    const big = await createCmsConfig({ storage: r2, mediaVideo: { maxBytes: 100 * MB } });
+    expect(big.upload.requestSizeLimit).toBe(101 * MB);
+    expect(big.upload.limits?.fileSize).toBe(100 * MB + 1);
+    // With video off, Payload's own defaults stand.
+    expect((await createCmsConfig({ storage: r2 })).upload.requestSizeLimit).toBeUndefined();
   });
 });
