@@ -67,6 +67,7 @@ jobs:
               console.error("build-env is not a JSON object");
               process.exit(1);
             }
+            const shell = /^(?:BASH(?:_.*|OPTS|PID)?|SHELLOPTS|UID|EUID|PPID|GROUPS|FUNCNAME|RANDOM|SRANDOM|SECONDS|LINENO|EPOCHSECONDS|EPOCHREALTIME|HISTCMD|OPTIND|OPTERR|PIPESTATUS|SHLVL|PWD|OLDPWD|_|DIRSTACK|COMP_WORDBREAKS|IFS|ENV)$/;
             for (const [key, value] of Object.entries(env)) {
               // GitHub refuses NODE_OPTIONS in GITHUB_ENV; set it in build-command instead.
               if (key === "NODE_OPTIONS") {
@@ -75,6 +76,10 @@ jobs:
               }
               if (!/^[A-Z_][A-Z0-9_]*$/.test(key) || typeof value !== "string" || /[\r\n]/.test(value)) {
                 console.error(`build-env ${key} is not a NAME with a one-line string value`);
+                process.exit(1);
+              }
+              if (shell.test(key)) {
+                console.error(`build-env ${key} is a name bash sets itself or refuses to export: it cannot be set`);
                 process.exit(1);
               }
               console.log(`${key}=${value}`);

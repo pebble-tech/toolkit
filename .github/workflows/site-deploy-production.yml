@@ -32,7 +32,7 @@ on:
         description: >-
           Plain build-time env vars for the site build only (pnpm --filter @site/marketing build), a JSON object of
           strings, e.g. {"VITE_POSTHOG_KEY":"phc_..."}. Public values, never secrets: they sit in the caller's file.
-          NODE_OPTIONS and every name the deploy sets or GitHub reserves are refused. The CMS build, Pulumi, the
+          NODE_OPTIONS, every name the deploy sets or GitHub reserves and every name bash sets itself or refuses to export (SHELLOPTS, UID, PPID, BASH*, ...) are refused. The CMS build, Pulumi, the
           migrations and the seed never see them.
         type: string
         default: '{}'
@@ -151,6 +151,7 @@ jobs:
               console.error("build-env is not a JSON object");
               process.exit(1);
             }
+            const shell = /^(?:BASH(?:_.*|OPTS|PID)?|SHELLOPTS|UID|EUID|PPID|GROUPS|FUNCNAME|RANDOM|SRANDOM|SECONDS|LINENO|EPOCHSECONDS|EPOCHREALTIME|HISTCMD|OPTIND|OPTERR|PIPESTATUS|SHLVL|PWD|OLDPWD|_|DIRSTACK|COMP_WORDBREAKS|IFS|ENV)$/;
             const reserved = /^(?:GITHUB|RUNNER|ACTIONS|INPUT|AWS|PULUMI|VERCEL|NODE|NPM|PNPM|LD|DYLD|BASH|R2|FIRST_ADMIN|SLACK|PAYLOAD|DATABASE|CMS|MARKETING|STAMP|MEDIA)_|^(?:PATH|HOME|SHELL|USER|TMPDIR|IFS|ENV|CI|STAGE|TOOLKIT|PG_ADMIN_URL|ORG_ID|PROJECT_ID|PEBBLE_INFRA_VALUES)$/;
             const lines = [];
             for (const [key, value] of Object.entries(env)) {
@@ -161,6 +162,10 @@ jobs:
               }
               if (!/^[A-Z_][A-Z0-9_]*$/.test(key) || typeof value !== "string" || /[\r\n]/.test(value)) {
                 console.error(`build-env ${key} is not a NAME with a one-line string value`);
+                process.exit(1);
+              }
+              if (shell.test(key)) {
+                console.error(`build-env ${key} is a name bash sets itself or refuses to export: it cannot be set`);
                 process.exit(1);
               }
               if (reserved.test(key) || key in process.env) {
@@ -260,6 +265,11 @@ jobs:
 
       # The project file is written from main's ids and settings, so `vercel build` needs no pull, link or token. The
       # config needs a DATABASE_URL but the build opens no connection, so it gets the runtime login, never the owner's.
+      # Both builds first unset, by prefix over every exported name, what the job's env holds that they do not need: the
+      # state backend, the KMS alias, the AWS credentials and the OIDC token request. A variable added to the job later
+      # under one of those names is covered. This removes inherited variables from the build process only; it is not a
+      # security boundary (the parent shell's /proc environ still holds them). The CMS build keeps its own
+      # secrets (the step's env).
       - name: Build the CMS (Next.js) into .vercel/output
         env:
           ORG_ID: ${{ vars.VERCEL_TEAM_ID }}
@@ -276,6 +286,11 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           MEDIA_BASE_URL: ${{ vars.MEDIA_BASE_URL }}
         run: |
+          for name in $(compgen -e); do
+            case "$name" in
+              AWS_*|PULUMI_*|ACTIONS_ID_TOKEN_*|ACTIONS_RUNTIME_TOKEN|*KMS*|*STATE_BUCKET*) unset "$name" ;;
+            esac
+          done
           mkdir -p .vercel
           jq -n --arg org "$ORG_ID" --arg project "$PROJECT_ID" \
             '{orgId: $org, projectId: $project, settings: {framework: "nextjs", rootDirectory: "apps/cms", nodeVersion: "24.x"}}' \
@@ -301,6 +316,11 @@ jobs:
       # env comes from the prod stack. The only step that reads build-env, exported in this step's shell alone.
       - name: Build the site into apps/marketing/.vercel/output
         run: |
+          for name in $(compgen -e); do
+            case "$name" in
+              AWS_*|PULUMI_*|ACTIONS_ID_TOKEN_*|ACTIONS_RUNTIME_TOKEN|*KMS*|*STATE_BUCKET*) unset "$name" ;;
+            esac
+          done
           while IFS= read -r line; do
             export "${line%%=*}=${line#*=}"
           done < "$RUNNER_TEMP/build-env"
