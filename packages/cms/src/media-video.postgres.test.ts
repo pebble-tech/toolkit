@@ -2,8 +2,9 @@ import { randomBytes } from 'node:crypto';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
 import { Readable, Writable } from 'node:stream';
-import { getPayload, handleEndpoints, type Payload, type SanitizedConfig } from 'payload';
+import { getPayload, handleEndpoints, type Payload, type Plugin, type SanitizedConfig } from 'payload';
 import pg from 'pg';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 
 import { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_VIDEO_BYTES, createCmsConfig, seedFirstAdmin } from './index.js';
@@ -94,47 +95,75 @@ interface Site {
   auth: string;
 }
 
-async function startSite(name: string, options: { mediaVideo?: boolean }): Promise<Site> {
+// A collection a site's own plugin adds: it is not in `collections`, so only a cap applied after plugins reaches it.
+const pluginAddedUploads: Plugin = (config) => ({
+  ...config,
+  collections: [
+    ...(config.collections ?? []),
+    { slug: 'plugdocs', upload: { disableLocalStorage: true, mimeTypes: ['video/mp4', 'image/png'] }, fields: [] },
+  ],
+});
+
+async function startSite(name: string, options: { mediaVideo?: boolean | { maxBytes: number } }): Promise<Site> {
   const database = `pebbletech_cms_video_${name}_${SUFFIX}`;
   await sql('postgres', `CREATE DATABASE ${database}`);
-  const config = await createCmsConfig({
-    databaseUrl: databaseUrl(database),
-    schemaPush: true,
-    collections: [{ slug: 'docs', upload: { mimeTypes: ['video/mp4', 'image/png'] }, fields: [] }],
-    storageCollections: ['docs'],
-    mediaVideo: options.mediaVideo,
-    storage: {
-      bucket: `video-${name}`,
-      accountId: 'test-account',
-      accessKeyId: 'test-key',
-      secretAccessKey: 'test-secret',
-      mediaBaseUrl: 'https://media.example',
-    },
-  });
-  const payload = await getPayload({ config });
-  const email = 'admin@example.com';
-  const call = async (path: string, body: unknown, auth?: string) => {
-    const response = await handleEndpoints({
-      config,
-      request: new Request(`http://localhost:3000/api${path}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...(auth ? { authorization: auth } : {}) },
-        body: JSON.stringify(body),
-      }),
+  let payload: Payload | undefined;
+  try {
+    const config = await createCmsConfig({
+      databaseUrl: databaseUrl(database),
+      schemaPush: true,
+      collections: [
+        { slug: 'docs', upload: { mimeTypes: ['video/mp4', 'image/png'] }, fields: [] },
+        // Payload shrinks every image here to 64 px wide before it stores it.
+        {
+          slug: 'thumbs',
+          upload: { disableLocalStorage: true, mimeTypes: ['image/png'], resizeOptions: { width: 64 } },
+          fields: [],
+        },
+      ],
+      plugins: [pluginAddedUploads],
+      sharp,
+      storageCollections: ['docs'],
+      mediaVideo: options.mediaVideo,
+      storage: {
+        bucket: `video-${name}`,
+        accountId: 'test-account',
+        accessKeyId: 'test-key',
+        secretAccessKey: 'test-secret',
+        mediaBaseUrl: 'https://media.example',
+      },
     });
-    return { status: response.status, json: JSON.parse((await response.text()) || 'null') };
-  };
-  await seedFirstAdmin(payload, { email, password: PASSWORD });
-  const login = await call('/users/login', { email, password: PASSWORD });
-  if (login.status !== 200) throw new Error(`login answered ${login.status}`);
-  return { database, config, payload, auth: `JWT ${login.json.token}` };
+    payload = await getPayload({ config });
+    const email = 'admin@example.com';
+    const call = async (path: string, body: unknown, auth?: string) => {
+      const response = await handleEndpoints({
+        config,
+        request: new Request(`http://localhost:3000/api${path}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...(auth ? { authorization: auth } : {}) },
+          body: JSON.stringify(body),
+        }),
+      });
+      return { status: response.status, json: JSON.parse((await response.text()) || 'null') };
+    };
+    await seedFirstAdmin(payload, { email, password: PASSWORD });
+    const login = await call('/users/login', { email, password: PASSWORD });
+    if (login.status !== 200) throw new Error(`login answered ${login.status}`);
+    return { database, config, payload, auth: `JWT ${login.json.token}` };
+  } catch (error) {
+    // The caller never receives a site to stop, so a start that fails drops what it made before it rethrows.
+    await stop({ database, payload });
+    throw error;
+  }
 }
 
-async function stop(site?: Site): Promise<void> {
+async function stop(site?: { database: string; payload?: Payload }): Promise<void> {
   if (!site) return;
-  await site.payload.destroy();
-  const pool = (site.payload.db as unknown as { pool?: { ended: boolean; end(): Promise<void> } }).pool;
-  if (pool && !pool.ended) await pool.end();
+  if (site.payload) {
+    await site.payload.destroy();
+    const pool = (site.payload.db as unknown as { pool?: { ended: boolean; end(): Promise<void> } }).pool;
+    if (pool && !pool.ended) await pool.end();
+  }
   await sql('postgres', `DROP DATABASE IF EXISTS ${site.database}`);
 }
 
@@ -230,5 +259,46 @@ describe.skipIf(skipped)('video in the media collection, uploaded through the CM
     const over = await upload(on, 'docs', mp4(15 * MB), 'video/mp4', 'over.mp4');
     expect(over.status).toBe(400);
     expect(over.puts).toEqual([]);
+  });
+
+  test('the video cap does not raise the cap of a collection a plugin adds', async () => {
+    const ok = await upload(on, 'plugdocs', paddedPng(DEFAULT_MAX_UPLOAD_BYTES), 'image/png', 'ok.png');
+    expect(ok.status).toBe(201);
+    const over = await upload(on, 'plugdocs', mp4(15 * MB), 'video/mp4', 'over.mp4');
+    expect(over.status).toBe(400);
+  });
+
+  test('an image is held to its cap by the bytes that arrived, not by the smaller copy Payload makes', async () => {
+    const size = 2400;
+    const big = await sharp(randomBytes(size * size * 3), { raw: { width: size, height: size, channels: 3 } })
+      .png({ compressionLevel: 0 })
+      .toBuffer();
+    expect(big.length).toBeGreaterThan(DEFAULT_MAX_UPLOAD_BYTES);
+    expect(big.length).toBeLessThan(DEFAULT_MAX_VIDEO_BYTES);
+    const res = await upload(on, 'thumbs', big, 'image/png', 'big.png');
+    expect(res.status).toBe(400);
+    const small = await upload(on, 'thumbs', PNG, 'image/png', 'small.png');
+    expect(small.status).toBe(201);
+  });
+
+  test('a video of exactly the cap is accepted through the CMS', async () => {
+    const res = await upload(on, 'media', mp4(DEFAULT_MAX_VIDEO_BYTES), 'video/mp4', 'exact.mp4');
+    expect(res.status).toBe(201);
+  });
+});
+
+describe.skipIf(skipped)('a site that fails to start', () => {
+  test('leaves no database behind', async () => {
+    await expect(startSite('failed', { mediaVideo: { maxBytes: -1 } })).rejects.toThrow('mediaVideo.maxBytes');
+    const client = new pg.Client({ connectionString: databaseUrl('postgres') });
+    await client.connect();
+    try {
+      const found = await client.query('SELECT 1 FROM pg_database WHERE datname = $1', [
+        `pebbletech_cms_video_failed_${SUFFIX}`,
+      ]);
+      expect(found.rowCount).toBe(0);
+    } finally {
+      await client.end();
+    }
   });
 });

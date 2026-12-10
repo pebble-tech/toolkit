@@ -354,7 +354,8 @@ describe('video in media', () => {
       'video/webm',
     ]);
     expect(DEFAULT_MAX_VIDEO_BYTES).toBe(20 * MB);
-    expect(config.upload.limits?.fileSize).toBe(20 * MB);
+    // One byte over: the multipart parser stops a file that reaches the limit, and the per-type check holds the cap.
+    expect(config.upload.limits?.fileSize).toBe(20 * MB + 1);
   });
 
   test('with video on, a signed upload of an MP4 or a WebM is accepted, up to 20 MB', async () => {
@@ -398,5 +399,15 @@ describe('video in media', () => {
     expect((await sign({ maxBytes: 5 * MB }, png(10 * MB))).status).toBe(200);
     expect((await sign({ maxBytes: 40 * MB }, png(10 * MB + 1))).status).toBe(400);
     expect(() => createCmsConfig({ mediaVideo: { maxBytes: 0 } })).toThrow('mediaVideo.maxBytes');
+  });
+
+  test("Payload's request-size ceiling grows with a large video cap and stays bounded", async () => {
+    const small = await createCmsConfig({ storage: r2, mediaVideo: true });
+    expect(small.upload.requestSizeLimit).toBe(50 * MB);
+    const big = await createCmsConfig({ storage: r2, mediaVideo: { maxBytes: 100 * MB } });
+    expect(big.upload.requestSizeLimit).toBe(101 * MB);
+    expect(big.upload.limits?.fileSize).toBe(100 * MB + 1);
+    // With video off, Payload's own defaults stand.
+    expect((await createCmsConfig({ storage: r2 })).upload.requestSizeLimit).toBeUndefined();
   });
 });

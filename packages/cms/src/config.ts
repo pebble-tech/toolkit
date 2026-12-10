@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { APIError, buildConfig } from 'payload';
 import type {
   CollectionBeforeChangeHook,
+  CollectionBeforeOperationHook,
   CollectionConfig,
   Config,
   GlobalConfig,
@@ -20,6 +21,9 @@ import { USERS_SLUG, createUsersCollection } from './users.js';
 
 export const DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_MAX_VIDEO_BYTES = 20 * 1024 * 1024;
+// Payload's default for the size of a whole multipart request, and the room left above one file for the other fields.
+const PAYLOAD_DEFAULT_REQUEST_SIZE_LIMIT = 50 * 1024 * 1024;
+const MULTIPART_OVERHEAD_BYTES = 1024 * 1024;
 export const CMS_SCHEMA = 'cms';
 const MIN_SECRET_LENGTH = 32;
 // Placeholders published in templates (the base-site skeleton, create-payload-app's .env.example): never a real secret.
@@ -294,17 +298,28 @@ function storagePlugins(
   ];
 }
 
+// Where the size of the file as it arrived is kept for the request: Payload replaces `data.filesize` with the size of
+// the resized or re-encoded copy before `beforeChange` runs.
+const ORIGINAL_SIZE = 'pebbletechUploadOriginalSize';
+
 /**
  * Holds the per-type cap for an upload through the CMS. Payload's own limit is the larger cap, and it has already
- * detected the file's real type by the time `beforeChange` runs, so a file cannot pick its cap by what it claims.
+ * detected the file's real type by the time `beforeChange` runs, so a file cannot pick its cap by what it claims. The
+ * cap is checked against the bytes that arrived, not against a smaller copy Payload made of them.
  */
 function capUploads(collection: CollectionConfig, uploadCap: UploadCap): CollectionConfig {
   if (!collection.upload) return collection;
-  const hook: CollectionBeforeChangeHook = ({ data }) => {
+  const remember: CollectionBeforeOperationHook = ({ args, req }) => {
+    const size = req.file?.size;
+    if (typeof size === 'number') req.context[ORIGINAL_SIZE] = size;
+    return args;
+  };
+  const hook: CollectionBeforeChangeHook = ({ data, req }) => {
     const { filesize, mimeType } = data as { filesize?: unknown; mimeType?: unknown };
-    if (typeof filesize === 'number' && typeof mimeType === 'string') {
+    const size = req.context[ORIGINAL_SIZE] ?? filesize;
+    if (typeof size === 'number' && typeof mimeType === 'string') {
       const cap = uploadCap(collection.slug, mimeType);
-      if (filesize > cap) {
+      if (size > cap) {
         throw new APIError(`Exceeded file size limit for ${collection.slug}. Limit: ${cap} bytes`, 400);
       }
     }
@@ -312,7 +327,30 @@ function capUploads(collection: CollectionConfig, uploadCap: UploadCap): Collect
   };
   return {
     ...collection,
-    hooks: { ...collection.hooks, beforeChange: [hook, ...(collection.hooks?.beforeChange ?? [])] },
+    hooks: {
+      ...collection.hooks,
+      beforeOperation: [remember, ...(collection.hooks?.beforeOperation ?? [])],
+      beforeChange: [hook, ...(collection.hooks?.beforeChange ?? [])],
+    },
+  };
+}
+
+// Runs after every other plugin, so an upload collection a plugin adds gets the cap too, with the hooks it brought.
+const capAllUploads =
+  (uploadCap: UploadCap): Plugin =>
+  (config) => ({
+    ...config,
+    collections: config.collections?.map((collection) => capUploads(collection, uploadCap)),
+  });
+
+// With per-type caps, Payload's own limits must let the largest allowed file through, so the per-type check decides.
+// Its multipart parser stops a file that reaches `fileSize` exactly, so one byte more is allowed, and the whole
+// request may be larger than Payload's 50 MiB default when the video cap is: the file plus a megabyte of form fields.
+function uploadLimits(fileSize: number, perType: boolean): NonNullable<Config['upload']> {
+  if (!perType) return { limits: { fileSize } };
+  return {
+    limits: { fileSize: fileSize + 1 },
+    requestSizeLimit: Math.max(PAYLOAD_DEFAULT_REQUEST_SIZE_LIMIT, fileSize + MULTIPART_OVERHEAD_BYTES),
   };
 }
 
@@ -361,7 +399,7 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
       createUsersCollection({ serviceRoles: options.serviceRoles, peopleOnly: options.usersArePeopleOnly ?? true }),
       createMediaCollection({ video: Boolean(video) }),
       ...(options.collections ?? []),
-    ].map((collection) => (uploadCap ? capUploads(collection, uploadCap) : collection)),
+    ],
     globals: options.globals,
     ...(options.logger
       ? { logger: options.logger }
@@ -377,7 +415,7 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
       declare: false,
       ...(options.typesOutputFile ? { outputFile: options.typesOutputFile } : {}),
     },
-    upload: { limits: { fileSize: uploadCap ? Math.max(maxUploadBytes, maxVideoBytes) : maxUploadBytes } },
+    upload: uploadLimits(uploadCap ? Math.max(maxUploadBytes, maxVideoBytes) : maxUploadBytes, Boolean(uploadCap)),
     db: postgresAdapter({
       schemaName: CMS_SCHEMA,
       push: options.schemaPush ?? false,
@@ -389,6 +427,7 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
     plugins: [
       ...(storage ? storagePlugins(storage, options.storageCollections ?? [], uploadCap) : []),
       ...(options.plugins ?? []),
+      ...(uploadCap ? [capAllUploads(uploadCap)] : []),
     ],
   });
 }
