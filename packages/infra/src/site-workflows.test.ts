@@ -457,7 +457,16 @@ const SITE_SCRIPT = 'bash scripts/check-cms-migrations.sh';
 const GUARD = 'pnpm exec pebble-site-guard cms-migrations';
 
 const SITE_BUILD = 'pnpm --filter @site/marketing build';
+/** The sweep both production builds run first (see the workflow): the job's cloud credentials and state never reach build code. */
+const SWEEP = [
+  'for name in $(compgen -e); do',
+  '  case "$name" in',
+  '    AWS_*|PULUMI_*|ACTIONS_ID_TOKEN_*|ACTIONS_RUNTIME_TOKEN|*KMS*|*STATE_BUCKET*) unset "$name" ;;',
+  '  esac',
+  'done',
+].join('\n');
 const SITE_BUILD_WITH_ENV = [
+  ...SWEEP.split('\n'),
   'while IFS= read -r line; do',
   '  export "${line%%=*}=${line#*=}"',
   'done < "$RUNNER_TEMP/build-env"',
@@ -475,10 +484,12 @@ const SITE_BUILD_WITH_ENV = [
 function expected(site: Site, file: File): Rendered {
   const golden = structuredClone(GOLDEN[`${site}/${file}`]!);
   if (file === 'deploy-production.yml') {
-    // The site build step now exports build-env's vars (checked by the step before it) in its own shell.
+    // The site build step now exports build-env's vars (checked by the step before it) in its own shell, and both
+    // production builds first unset the job's cloud credentials and state.
     for (const job of Object.values(golden.jobs)) {
       for (const step of job.steps as Record<string, any>[]) {
         if (step.run === SITE_BUILD) step.run = SITE_BUILD_WITH_ENV;
+        else if (step.name?.startsWith('Build the CMS')) step.run = `${SWEEP}\n${step.run}`;
       }
     }
   }
@@ -745,5 +756,156 @@ describe("site-deploy-production's build-env, run as the workflow runs it", () =
     expect(steps.filter((s) => /^\s*[^#\n]*>>\s*"?\$GITHUB_ENV/m.test(s.run ?? '')).map((s) => s.name)).toEqual([]);
     expect(JSON.stringify(workflow.jobs.gate)).not.toContain('build-env');
     expect(JSON.stringify(workflow.jobs.smoke)).not.toContain('build-env');
+  });
+});
+
+describe('site-deploy-production and site-build refuse every name the build step cannot export', () => {
+  const prod = parse(readFileSync(join(SHARED, 'site-deploy-production.yml'), 'utf8')) as Record<string, any>;
+  const build = parse(readFileSync(join(SHARED, 'site-build.yml'), 'utf8')) as Record<string, any>;
+  const prodApply = prod.jobs.deploy.steps.find((s: any) => s.name?.startsWith('Build-time env'))!;
+  const prodBuild = prod.jobs.deploy.steps.find((s: any) => s.name?.startsWith('Build the site'))!;
+  const siteApply = build.jobs.build.steps.find((s: any) => s.name?.startsWith('Build-time env'))!;
+
+  /** Runs a validation step as the workflow does; true when it passes. */
+  const passes = (step: any, BUILD_ENV: string) => {
+    const dir = mkdtempSync(join(tmpdir(), 'shell-names-'));
+    const GITHUB_ENV = join(dir, 'github-env');
+    writeFileSync(GITHUB_ENV, '');
+    const result = spawnSync('bash', ['-e', '-c', step.run], {
+      env: { PATH: process.env.PATH, BUILD_ENV, RUNNER_TEMP: dir, GITHUB_ENV },
+      encoding: 'utf8',
+    });
+    return result.status === 0;
+  };
+
+  // The names bash refuses to export are found by asking bash: every name a fresh bash defines.
+  // Names the sandbox or CI hands every process are not bash's own: leave them out.
+  const bashNames = spawnSync('env', ['-i', `PATH=${process.env.PATH}`, 'bash', '-c', 'compgen -v'], {
+    encoding: 'utf8',
+  })
+    .stdout.split('\n')
+    .filter((name) => /^[A-Z_][A-Z0-9_]*$/.test(name) && !(name in process.env));
+  const THE_FIVE = ['SHELLOPTS', 'BASHOPTS', 'UID', 'EUID', 'PPID'];
+
+  test.each([...THE_FIVE, 'BASH_VERSINFO', 'GROUPS', 'FUNCNAME', 'RANDOM', 'BASH_ENV', 'PWD', 'OLDPWD', '_'])(
+    'both validations refuse %s',
+    (name) => {
+      const value = JSON.stringify({ [name]: 'x' });
+      expect([passes(prodApply, value), passes(siteApply, value)]).toEqual([false, false]);
+    }
+  );
+
+  test('a name bash itself defines either fails both validations or exports and reads back unchanged', () => {
+    expect(bashNames).toEqual(expect.arrayContaining(THE_FIVE));
+    const unsafe: string[] = [];
+    for (const name of bashNames) {
+      const json = JSON.stringify({ [name]: 'zz' });
+      // The real export is the production build step's: the one validation whose names reach `export`.
+      const accepted = passes(prodApply, json);
+      // The real export, as the site build step does it, then a child process reads the variable back.
+      const exported = spawnSync(
+        'env',
+        [
+          '-i',
+          `PATH=${process.env.PATH}`,
+          'bash',
+          '-e',
+          '-c',
+          `line=${name}=zz; export "\${line%%=*}=\${line#*=}"; bash -c 'printenv ${name}'`,
+        ],
+        { encoding: 'utf8' }
+      );
+      if (accepted && (exported.status !== 0 || exported.stdout !== 'zz\n')) unsafe.push(name);
+    }
+    expect(unsafe).toEqual([]);
+  });
+
+  test('the shell-name check is the same text in both workflows', () => {
+    const line = (step: any) => /^\s*const shell = .*;$/m.exec(step.run)![0].trim();
+    expect(line(prodApply)).toBe(line(siteApply));
+  });
+
+  test('the site build step exports an accepted name without failing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'shell-export-'));
+    writeFileSync(join(dir, 'build-env'), 'VITE_X=a=b\n');
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'pnpm'), '#!/bin/sh\n:\n', { mode: 0o755 });
+    const result = spawnSync('bash', ['-e', '-c', prodBuild.run], {
+      env: { PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir },
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(0);
+  });
+});
+
+describe("site-deploy-production's builds do not see the job's cloud credentials or state", () => {
+  const workflow = parse(readFileSync(join(SHARED, 'site-deploy-production.yml'), 'utf8')) as Record<string, any>;
+  const steps = workflow.jobs.deploy.steps as Record<string, any>[];
+  const applyStep = steps.find((s) => s.name?.startsWith('Build-time env'))!;
+  const siteStep = steps.find((s) => s.name?.startsWith('Build the site'))!;
+  const cmsStep = steps.find((s) => s.name?.startsWith('Build the CMS'))!;
+
+  const SWEPT = {
+    AWS_ACCESS_KEY_ID: 'a',
+    AWS_SECRET_ACCESS_KEY: 'b',
+    AWS_SESSION_TOKEN: 'c',
+    AWS_REGION: 'ap-southeast-1',
+    AWS_NEW_LATER: 'd',
+    PULUMI_BACKEND_URL: 's3://state/x',
+    PULUMI_SECRETS_PROVIDER: 'awskms://alias/k',
+    PULUMI_NEW_LATER: 'e',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'f',
+    ACTIONS_ID_TOKEN_REQUEST_URL: 'https://x',
+    ACTIONS_RUNTIME_TOKEN: 'g',
+    MY_KMS_ALIAS: 'h',
+    PEBBLE_STATE_BUCKET: 'i',
+  };
+
+  /** Runs `step` as the workflow does, with a fake `tool` that prints its env, then returns that env. */
+  const envSeenBy = (step: Record<string, any>, tool: string, extra: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), 'sweep-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    for (const name of [tool, 'jq']) writeFileSync(join(bin, name), '#!/bin/sh\nprintenv\n', { mode: 0o755 });
+    mkdirSync(join(dir, 'vercel/node_modules/.bin'), { recursive: true });
+    writeFileSync(join(dir, 'vercel/node_modules/.bin/vercel'), '#!/bin/sh\nprintenv\n', { mode: 0o755 });
+    writeFileSync(join(dir, 'build-env'), 'VITE_POSTHOG_KEY=phc_abc\n');
+    const result = spawnSync('bash', ['-e', '-c', step.run], {
+      cwd: dir,
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: '/home/runner',
+        RUNNER_TEMP: dir,
+        TOOLKIT: dir,
+        ...SWEPT,
+        ...extra,
+      },
+      encoding: 'utf8',
+    });
+    return { status: result.status, names: result.stdout.split('\n').map((l) => l.split('=')[0]), out: result.stdout };
+  };
+
+  test('the site build gets the build-env vars, PATH and HOME, and none of the swept names', () => {
+    const seen = envSeenBy(siteStep, 'pnpm', {});
+    expect(seen.status).toBe(0);
+    expect(seen.names).toEqual(expect.arrayContaining(['PATH', 'HOME', 'VITE_POSTHOG_KEY']));
+    expect(seen.names.filter((n) => n in SWEPT)).toEqual([]);
+  });
+
+  test('the CMS build keeps the secrets it is given, and loses the credentials and state it is not', () => {
+    const seen = envSeenBy(cmsStep, 'pnpm', {
+      ORG_ID: 'o',
+      PROJECT_ID: 'p',
+      PAYLOAD_SECRET: 'sec',
+      R2_SECRET_ACCESS_KEY: 'r2',
+    });
+    expect(seen.status).toBe(0);
+    expect(seen.names).toEqual(expect.arrayContaining(['PATH', 'HOME', 'PAYLOAD_SECRET', 'R2_SECRET_ACCESS_KEY']));
+    expect(seen.names.filter((n) => n in SWEPT)).toEqual([]);
+  });
+
+  test('the validation step is unaffected: it needs no credential and runs before the sweep', () => {
+    expect(applyStep.run).not.toContain('compgen');
   });
 });
