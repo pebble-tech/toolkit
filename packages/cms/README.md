@@ -72,18 +72,20 @@ export default createCmsConfig({
   `crossorigin` video would need a GET rule for the site's origin.
 - Signed uploads only for the collection's `upload.mimeTypes`. Payload itself checks that list only for uploads through
   the CMS, so this package wraps the signing endpoint to check it for browser uploads too. That check reads the type and
-  size the browser declares, not the file: the bytes go to R2 without passing through the CMS. The file is checked when
-  the browser then creates the document, because Payload reads the object back from R2 and holds its real type to the
-  collection's list and its real size to the cap. A file that fails there is refused, but it is already in the public
-  bucket and the refusal does not delete it (a test pins this): a PNG declared as `video/mp4`, or an SVG, sits
-  in the public bucket, and so does a file whose document is never created. Each such file can be as large as the
-  largest cap signed for its declared type: up to 20 MB with `mediaVideo` on (10 MB without). Signing for media is staff-only, so
-  only signed-in staff can leave them. Nothing in this package removes them and it sets no bucket
-  lifecycle rule; a rule that expires objects by age would also expire files in use. An operator who wants them gone
-  lists the bucket and deletes only the keys that no document in any upload collection names: other upload collections
-  store their files in the same bucket, so a comparison with media alone would delete their live files. Also skip recent keys (an object
-  is in the bucket before its document exists, so one uploaded minutes ago may be in use): delete only objects older than,
-  say, a day.
+  size the browser declares, not the file: the bytes go to R2 without passing through the CMS. R2 holds the PUT to the
+  signed length, and Payload checks the file when the browser then creates the document: it reads the object back, holds
+  its real type to the collection's list and applies the cap for that type. That cap check uses the size the create
+  request declares, not a size read from the stored object. A file that fails there is refused, but it is already in the
+  public bucket and the refusal does not delete it (a test pins this): a PNG declared as `video/mp4`, or an SVG, sits in
+  the bucket, and so does a file whose document is never created. Each such file can be as large as the cap signed for
+  its declared type: with the defaults, 20 MB for a video when `mediaVideo` is on and 10 MB otherwise (a larger
+  `mediaVideo.maxBytes` or `maxUploadBytes` raises that). Signing for media is staff-only; another collection in
+  `storageCollections` signs under its own create access, which may be wider (an API key that can only create). Nothing in
+  this package removes these files and it sets no bucket lifecycle rule; a rule that expires objects by age would also
+  expire files in use. An operator who wants them gone lists the bucket and deletes only the keys that no document in any
+  upload collection names: other upload collections store their files in the same bucket, so a comparison with media
+  alone would delete their live files. Skip objects younger than 24 hours: an object is in the bucket before its
+  document exists, so a recent one may still be about to be used.
 - `typescript.autoGenerate: false`. Outside production Payload otherwise spawns `payload generate:types` on every
   start, and in a test, a script or a directory without the config that process never exits. Run
   `payload generate:types` yourself, under a timeout (`timeout 120 pnpm payload generate:types`).

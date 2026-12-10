@@ -131,6 +131,9 @@ interface Site {
   auth: string;
 }
 
+// Set by a test that wants the `thumbs` hook to write to media in the middle of an upload.
+let nestedMediaId: number | undefined;
+
 // A collection a site's own plugin adds: it is not in `collections`, so only a cap applied after plugins reaches it.
 const pluginAddedUploads: Plugin = (config) => ({
   ...config,
@@ -155,6 +158,17 @@ async function startSite(name: string, options: { mediaVideo?: boolean | { maxBy
           slug: 'thumbs',
           upload: { disableLocalStorage: true, mimeTypes: ['image/png'], resizeOptions: { width: 64 } },
           fields: [],
+          // Payload resizes the file before this runs. With `nestedMediaId` set, the hook writes to media on the same request.
+          hooks: {
+            beforeValidate: [
+              async ({ data, req }) => {
+                if (nestedMediaId !== undefined) {
+                  await req.payload.update({ collection: 'media', id: nestedMediaId, data: { alt: 'nested' }, req });
+                }
+                return data;
+              },
+            ],
+          },
         },
       ],
       plugins: [pluginAddedUploads],
@@ -320,6 +334,23 @@ describe.skipIf(skipped)('video in the media collection, uploaded through the CM
   test('a video of exactly the cap is accepted through the CMS', async () => {
     const res = await upload(on, 'media', mp4(DEFAULT_MAX_VIDEO_BYTES), 'video/mp4', 'exact.mp4');
     expect(res.status).toBe(201);
+  });
+
+  test('an operation a hook runs on the same request does not clear the size of the upload around it', async () => {
+    const image = await upload(on, 'media', PNG, 'image/png', 'nested.png');
+    nestedMediaId = (JSON.parse(image.text).doc as { id: number }).id;
+    try {
+      const size = 2400;
+      const big = await sharp(randomBytes(size * size * 3), { raw: { width: size, height: size, channels: 3 } })
+        .png({ compressionLevel: 0 })
+        .toBuffer();
+      // Over the image cap as it arrived, under it once Payload shrinks it: the nested media update must not hide that.
+      const res = await upload(on, 'thumbs', big, 'image/png', 'big.png');
+      expect(res.status).toBe(400);
+      expect(res.text).toContain('Exceeded file size limit');
+    } finally {
+      nestedMediaId = undefined;
+    }
   });
 
   test('a size remembered from one operation on a request is not used by a later operation that has no file', async () => {

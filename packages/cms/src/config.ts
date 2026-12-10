@@ -5,11 +5,13 @@ import { randomBytes } from 'node:crypto';
 import { APIError, buildConfig } from 'payload';
 import type {
   CollectionBeforeChangeHook,
+  CollectionAfterOperationHook,
   CollectionBeforeOperationHook,
   CollectionConfig,
   Config,
   GlobalConfig,
   PayloadHandler,
+  PayloadRequest,
   Plugin,
   SanitizedConfig,
 } from 'payload';
@@ -299,7 +301,9 @@ function storagePlugins(
 }
 
 // Where the size of the file as it arrived is kept for the request: Payload replaces `data.filesize` with the size of
-// the resized or re-encoded copy before `beforeChange` runs.
+// the resized or re-encoded copy before `beforeChange` runs. A request can run several operations, one inside another
+// (a hook that writes), so each operation pushes its own entry (its file's size, or undefined without a file) and pops
+// it when it ends: a later operation never sees an earlier one's size, and a nested one leaves the outer one's alone.
 const ORIGINAL_SIZE = 'pebbletechUploadOriginalSize';
 
 /**
@@ -309,14 +313,19 @@ const ORIGINAL_SIZE = 'pebbletechUploadOriginalSize';
  */
 function capUploads(collection: CollectionConfig, uploadCap: UploadCap): CollectionConfig {
   if (!collection.upload) return collection;
+  const sizes = (req: PayloadRequest) => (req.context[ORIGINAL_SIZE] ??= []) as (number | undefined)[];
   const remember: CollectionBeforeOperationHook = ({ args, req }) => {
-    // Set on every operation, so one with no file cannot read the size an earlier operation on the request left.
-    req.context[ORIGINAL_SIZE] = req.file?.size;
+    sizes(req).push(req.file?.size);
     return args;
+  };
+  // An operation that fails never gets here; its entry stays, and the next operation's own entry is on top of it.
+  const forget: CollectionAfterOperationHook = ({ result, req }) => {
+    sizes(req).pop();
+    return result;
   };
   const hook: CollectionBeforeChangeHook = ({ data, req }) => {
     const { filesize, mimeType } = data as { filesize?: unknown; mimeType?: unknown };
-    const size = req.context[ORIGINAL_SIZE] ?? filesize;
+    const size = sizes(req).at(-1) ?? filesize;
     if (typeof size === 'number' && typeof mimeType === 'string') {
       const cap = uploadCap(collection.slug, mimeType);
       if (size > cap) {
@@ -331,6 +340,7 @@ function capUploads(collection: CollectionConfig, uploadCap: UploadCap): Collect
       ...collection.hooks,
       beforeOperation: [remember, ...(collection.hooks?.beforeOperation ?? [])],
       beforeChange: [hook, ...(collection.hooks?.beforeChange ?? [])],
+      afterOperation: [...(collection.hooks?.afterOperation ?? []), forget],
     },
   };
 }
