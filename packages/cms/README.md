@@ -81,7 +81,9 @@ export default createCmsConfig({
   only signed-in staff can leave them. Nothing in this package removes them and it sets no bucket
   lifecycle rule; a rule that expires objects by age would also expire files in use. An operator who wants them gone
   lists the bucket and deletes only the keys that no document in any upload collection names: other upload collections
-  store their files in the same bucket, so a comparison with media alone would delete their live files.
+  store their files in the same bucket, so a comparison with media alone would delete their live files. Also skip recent keys (an object
+  is in the bucket before its document exists, so one uploaded minutes ago may be in use): delete only objects older than,
+  say, a day.
 - `typescript.autoGenerate: false`. Outside production Payload otherwise spawns `payload generate:types` on every
   start, and in a test, a script or a directory without the config that process never exits. Run
   `payload generate:types` yourself, under a timeout (`timeout 120 pnpm payload generate:types`).
