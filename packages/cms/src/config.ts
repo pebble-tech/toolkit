@@ -307,6 +307,9 @@ function storagePlugins(
 // outer one's alone. Payload skips `afterOperation` when an operation throws, so a failed operation (one a hook
 // catches) leaves its entry behind; reading the last entry of the operation's own collection keeps that entry from
 // being taken for an outer upload in another collection's.
+// Not covered: a hook that catches the failure of an operation on the same collection as the outer upload leaves an
+// entry the outer upload then reads. Payload gives a hook nothing per operation to tell the two apart. What it costs is
+// the original-size check of that one upload, in a collection that resizes; Payload's own limit (the larger cap) holds.
 const ORIGINAL_SIZE = 'pebbletechUploadOriginalSize';
 
 /**
