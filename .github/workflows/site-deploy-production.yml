@@ -267,7 +267,8 @@ jobs:
       # config needs a DATABASE_URL but the build opens no connection, so it gets the runtime login, never the owner's.
       # Both builds first unset, by prefix over every exported name, what the job's env holds that they do not need: the
       # state backend, the KMS alias, the AWS credentials and the OIDC token request. A variable added to the job later
-      # under one of those names is covered; build code cannot reach production state. The CMS build keeps its own
+      # under one of those names is covered. This removes inherited variables from the build process only; it is not a
+      # security boundary (the parent shell's /proc environ still holds them). The CMS build keeps its own
       # secrets (the step's env).
       - name: Build the CMS (Next.js) into .vercel/output
         env:

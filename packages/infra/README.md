@@ -1171,7 +1171,7 @@ refused too. So is any name bash sets itself or refuses to export (`SHELLOPTS`, 
 `GROUPS`, `FUNCNAME`, `RANDOM`, `PWD` and the like), in `site-build.yml` as well, with the same check: before this, the
 build failed on such a name only after the migration, `pulumi up` and the deploys had run. The site and CMS builds also
 start with the job's `AWS_*`, `PULUMI_*` and OIDC-token variables unset (a sweep over the exported names, so a variable
-added later under those prefixes is covered), so build code cannot reach production's state or role. The values go to a file that only the site build step reads, never to `GITHUB_ENV`, so the migration,
+added later under those prefixes is covered), This removes inherited variables from the build process only; it is not a security boundary. The values go to a file that only the site build step reads, never to `GITHUB_ENV`, so the migration,
 `pulumi up`, the seed and both deploys do not see them. They are public: the key sits in the caller's file, so it is
 never a secret. A repository with two sites (marketing and CMS)
 calls each workflow once per app, with its own `artifact-name`, project id and pair of environments.
