@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
@@ -289,6 +289,12 @@ describe('checkWorkflows on the stubs and the shared workflows', () => {
     );
   });
 
+  test("a production call that sets build-env, as the stub's example does, passes", () => {
+    const uncomment = (t: string) => t.replace("# build-env: '", "build-env: '");
+    const { callers, shared } = tree('base-site', { stub: ['deploy-production.yml', uncomment] });
+    expect(checkWorkflows(checks(callers, shared))).toEqual([]);
+  });
+
   test('a shared workflow this package does not hold fails the call rule', () => {
     const { callers } = tree('base-site', {});
     const empty = mkdtempSync(join(tmpdir(), 'site-shared-'));
@@ -410,7 +416,7 @@ function settle(steps: Record<string, any>[]): Record<string, any>[] {
 }
 
 /** Steps the shared workflows add on purpose: each fails a run whose caller passes a toolkit-ref that is not a sha. */
-const ADDED_STEPS = ['The toolkit ref is a full commit sha'];
+const ADDED_STEPS = ['The toolkit ref is a full commit sha', 'Build-time env vars (build-env)'];
 
 /** What a caller file runs, with each call of a shared workflow written out as the called jobs. */
 function renderCaller(path: string, shared: string): Rendered {
@@ -450,6 +456,15 @@ const PINNED: Record<string, string> = {
 const SITE_SCRIPT = 'bash scripts/check-cms-migrations.sh';
 const GUARD = 'pnpm exec pebble-site-guard cms-migrations';
 
+const SITE_BUILD = 'pnpm --filter @site/marketing build';
+const SITE_BUILD_WITH_ENV = [
+  'while IFS= read -r line; do',
+  '  export "${line%%=*}=${line#*=}"',
+  'done < "$RUNNER_TEMP/build-env"',
+  SITE_BUILD,
+  '',
+].join('\n');
+
 /**
  * The golden with the three named differences written in. CI's action tags become their pinned shas. The site's
  * migration script becomes pebble-site-guard cms-migrations. bfa-web's own
@@ -459,6 +474,14 @@ const GUARD = 'pnpm exec pebble-site-guard cms-migrations';
  */
 function expected(site: Site, file: File): Rendered {
   const golden = structuredClone(GOLDEN[`${site}/${file}`]!);
+  if (file === 'deploy-production.yml') {
+    // The site build step now exports build-env's vars (checked by the step before it) in its own shell.
+    for (const job of Object.values(golden.jobs)) {
+      for (const step of job.steps as Record<string, any>[]) {
+        if (step.run === SITE_BUILD) step.run = SITE_BUILD_WITH_ENV;
+      }
+    }
+  }
   if (file !== 'ci.yml') return golden;
   for (const job of Object.values(golden.jobs)) {
     job.steps = (job.steps as Record<string, any>[]).map((step) => {
@@ -645,5 +668,82 @@ describe('compat goldens: the stubs and the shared workflows run what each site 
       run: 'bash -e -c "$VERIFY_SETUP"',
     });
     expect(steps[at + 1]!.name).toBe('Verify (lint, format, containment, typecheck, tests on Postgres)');
+  });
+});
+
+describe("site-deploy-production's build-env, run as the workflow runs it", () => {
+  const workflow = parse(readFileSync(join(SHARED, 'site-deploy-production.yml'), 'utf8')) as Record<string, any>;
+  const steps = workflow.jobs.deploy.steps as Record<string, any>[];
+  const applyStep = steps.find((s) => s.name?.startsWith('Build-time env'))!;
+  const buildStep = steps.find((s) => s.name?.startsWith('Build the site'))!;
+
+  /** Runs the validation step, then the site build step with a `pnpm` that prints the env it was started with. */
+  const buildWith = (BUILD_ENV: string, extraEnv: Record<string, string> = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), 'prod-build-env-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    writeFileSync(join(bin, 'pnpm'), '#!/bin/sh\necho "ARGS=$*"\nprintenv\n', { mode: 0o755 });
+    const env = { PATH: `${bin}:${process.env.PATH}`, RUNNER_TEMP: dir, ...extraEnv };
+    const apply = spawnSync('bash', ['-e', '-c', applyStep.run], { env: { ...env, BUILD_ENV }, encoding: 'utf8' });
+    if (apply.status !== 0) return { applied: false, stderr: apply.stderr, out: '' };
+    const build = spawnSync('bash', ['-e', '-c', buildStep.run], { env, encoding: 'utf8' });
+    return { applied: true, stderr: apply.stderr, out: build.stdout, status: build.status };
+  };
+
+  test('takes build-env as a string input defaulting to an empty object', () => {
+    expect(workflow.on.workflow_call.inputs['build-env']).toMatchObject({ type: 'string', default: '{}' });
+  });
+
+  test('the site build gets each variable, and an empty object adds none', () => {
+    const set = buildWith('{"VITE_POSTHOG_KEY":"phc_abc","API_BASE":"https://x?a=b="}');
+    const none = buildWith('{}');
+    expect([set.out.split('\n').filter((l) => /^(ARGS|VITE_POSTHOG_KEY|API_BASE)=/.test(l)), none.status]).toEqual([
+      ['ARGS=--filter @site/marketing build', 'VITE_POSTHOG_KEY=phc_abc', 'API_BASE=https://x?a=b='],
+      0,
+    ]);
+    expect(none.out).not.toContain('VITE_POSTHOG_KEY');
+  });
+
+  test('an unset input (a caller that passes nothing the way an old caller does) builds as before', () => {
+    expect(buildWith('').status).toBe(0);
+  });
+
+  test.each([
+    ['true', 'build-env is not a JSON object'],
+    ['[]', 'build-env is not a JSON object'],
+    ['null', 'build-env is not a JSON object'],
+    ['{"NODE_OPTIONS":"--max-old-space-size=4096"}', 'build-env cannot set NODE_OPTIONS'],
+    ['postgres://user:pw@host/db', 'build-env is not valid JSON'],
+    ['{"lower":"x"}', 'build-env lower is not a NAME with a one-line string value'],
+    ['{"A":1}', 'build-env A is not a NAME with a one-line string value'],
+    ['{"A":"x\\ny"}', 'build-env A is not a NAME with a one-line string value'],
+    ['{"PATH":"/tmp"}', 'build-env PATH is a name the deploy or GitHub sets'],
+    ['{"DATABASE_URL":"x"}', 'build-env DATABASE_URL is a name the deploy or GitHub sets'],
+    ['{"R2_SECRET_ACCESS_KEY":"x"}', 'build-env R2_SECRET_ACCESS_KEY is a name the deploy or GitHub sets'],
+    ['{"AWS_ACCESS_KEY_ID":"x"}', 'build-env AWS_ACCESS_KEY_ID is a name the deploy or GitHub sets'],
+    ['{"PULUMI_BACKEND_URL":"x"}', 'build-env PULUMI_BACKEND_URL is a name the deploy or GitHub sets'],
+    ['{"STAGE":"staging"}', 'build-env STAGE is a name the deploy or GitHub sets'],
+    ['{"GITHUB_ENV":"/tmp/x"}', 'build-env GITHUB_ENV is a name the deploy or GitHub sets'],
+    ['{"TOOLKIT":"/tmp"}', 'build-env TOOLKIT is a name the deploy or GitHub sets'],
+  ])('refuses %s', (value, message) => {
+    const result = buildWith(value);
+    // Nothing of the value itself in the message: the parser's own would quote it.
+    expect([result.applied, result.stderr.includes(message), result.stderr.includes(value.slice(0, 10))]).toEqual([
+      false,
+      true,
+      false,
+    ]);
+  });
+
+  test('refuses a name already set in the job', () => {
+    expect(buildWith('{"SOME_JOB_VAR":"x"}', { SOME_JOB_VAR: 'y' }).stderr).toContain('SOME_JOB_VAR is a name');
+  });
+
+  test('only the validation and the site build step read it; no step writes it to GITHUB_ENV', () => {
+    const readers = steps.filter((s) => /build-env|BUILD_ENV/.test(JSON.stringify(s))).map((s) => s.name as string);
+    expect(readers).toEqual([applyStep.name, buildStep.name]);
+    expect(steps.filter((s) => /^\s*[^#\n]*>>\s*"?\$GITHUB_ENV/m.test(s.run ?? '')).map((s) => s.name)).toEqual([]);
+    expect(JSON.stringify(workflow.jobs.gate)).not.toContain('build-env');
+    expect(JSON.stringify(workflow.jobs.smoke)).not.toContain('build-env');
   });
 });

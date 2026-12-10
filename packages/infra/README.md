@@ -1160,7 +1160,16 @@ name, so keep production's secrets out of the environments the stub names.
 Secrets: `VERCEL_TOKEN` and `RUNTIME_ENV`, both environment secrets passed by name (optional at the call; the job
 fails without a token). Inputs of `site-build.yml`: `working-directory` (`apps/marketing`), `build-command`
 (`pnpm build`), `build-env` (a plain JSON object; `NODE_OPTIONS` is refused, since GitHub does not take it from
-`GITHUB_ENV`: set it in `build-command`), `artifact-name`, `runs-on`. A repository with two sites (marketing and CMS)
+`GITHUB_ENV`: set it in `build-command`), `artifact-name`, `runs-on`.
+
+`site-deploy-production.yml` takes the same `build-env` (default `{}`), for the site build only
+(`pnpm --filter @site/marketing build`), so a site can set a public build variable such as `VITE_POSTHOG_KEY` for
+production. The CMS build does not get it (`site-build.yml`'s input applies to the one app each call builds; production
+builds the CMS with the stack's secrets in reach). It is checked as `site-build.yml` checks it, and a name the deploy
+sets or GitHub or the runtime reads (`PATH`, `DATABASE_URL`, `R2_*`, `AWS_*`, `VERCEL_*`, `GITHUB_*` and the like) is
+refused too. The values go to a file that only the site build step reads, never to `GITHUB_ENV`, so the migration,
+`pulumi up`, the seed and both deploys do not see them. They are public: the key sits in the caller's file, so it is
+never a secret. A repository with two sites (marketing and CMS)
 calls each workflow once per app, with its own `artifact-name`, project id and pair of environments.
 
 `site-deploy.yml`'s `working-directory` is the Vercel project's root directory (`apps/marketing`), the value

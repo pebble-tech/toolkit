@@ -28,6 +28,14 @@ on:
           The program outputs stampCreateApiKey (a generated create-only key): the seed gets it as STAMP_CREATE_API_KEY.
         type: boolean
         default: false
+      build-env:
+        description: >-
+          Plain build-time env vars for the site build only (pnpm --filter @site/marketing build), a JSON object of
+          strings, e.g. {"VITE_POSTHOG_KEY":"phc_..."}. Public values, never secrets: they sit in the caller's file.
+          NODE_OPTIONS and every name the deploy sets or GitHub reserves are refused. The CMS build, Pulumi, the
+          migrations and the seed never see them.
+        type: string
+        default: '{}'
     secrets:
       AWS_DEPLOY_ROLE_ARN:
         description: The prod deploy role. An environment secret of production, passed by name.
@@ -121,6 +129,47 @@ jobs:
       # tagged @pebbletech/infra@0.12.0, the one the sites' copies pinned (unchanged since).
       - name: Set up pnpm, Node.js, the dependencies and the Pulumi CLI
         uses: pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881 # @pebbletech/infra@0.12.0
+
+      # The same check as site-build.yml's build-env step (that file cannot share it: a reusable workflow cannot
+      # `uses: ./` and a shared action would have to name a toolkit sha that does not exist yet), with two differences.
+      # The vars go to a file the site build step reads, not to GITHUB_ENV, which every later step (migrate, pulumi up,
+      # seed, both deploys) would get. And a name this job sets, or GitHub or the runtime reads, is refused, so a var
+      # cannot replace a secret, the stage, a URL or PATH.
+      - name: Build-time env vars (build-env)
+        env:
+          BUILD_ENV: ${{ inputs.build-env }}
+        run: |
+          node -e '
+            let env;
+            try {
+              env = JSON.parse(process.env.BUILD_ENV || "{}");
+            } catch {
+              console.error("build-env is not valid JSON");
+              process.exit(1);
+            }
+            if (!env || typeof env !== "object" || Array.isArray(env)) {
+              console.error("build-env is not a JSON object");
+              process.exit(1);
+            }
+            const reserved = /^(?:GITHUB|RUNNER|ACTIONS|INPUT|AWS|PULUMI|VERCEL|NODE|NPM|PNPM|LD|DYLD|BASH|R2|FIRST_ADMIN|SLACK|PAYLOAD|DATABASE|CMS|MARKETING|STAMP|MEDIA)_|^(?:PATH|HOME|SHELL|USER|TMPDIR|IFS|ENV|CI|STAGE|TOOLKIT|PG_ADMIN_URL|ORG_ID|PROJECT_ID|PEBBLE_INFRA_VALUES)$/;
+            const lines = [];
+            for (const [key, value] of Object.entries(env)) {
+              // GitHub refuses NODE_OPTIONS in GITHUB_ENV; set it in build-command instead.
+              if (key === "NODE_OPTIONS") {
+                console.error("build-env cannot set NODE_OPTIONS (GITHUB_ENV refuses it): put it in build-command");
+                process.exit(1);
+              }
+              if (!/^[A-Z_][A-Z0-9_]*$/.test(key) || typeof value !== "string" || /[\r\n]/.test(value)) {
+                console.error(`build-env ${key} is not a NAME with a one-line string value`);
+                process.exit(1);
+              }
+              if (reserved.test(key) || key in process.env) {
+                console.error(`build-env ${key} is a name the deploy or GitHub sets: it cannot be overridden`);
+                process.exit(1);
+              }
+              lines.push(`${key}=${value}`);
+            }
+            require("node:fs").writeFileSync(process.env.RUNNER_TEMP + "/build-env", lines.map((l) => l + "\n").join(""));'
 
       - name: Build the infra program
         run: pnpm --dir infra build
@@ -249,9 +298,13 @@ jobs:
           node "$TOOLKIT/site-deploy.mjs" deployment-url "$RUNNER_TEMP/cms-out"
 
       # The same build previews and staging get (vite build, then the containment check on its output); its runtime
-      # env comes from the prod stack.
+      # env comes from the prod stack. The only step that reads build-env, exported in this step's shell alone.
       - name: Build the site into apps/marketing/.vercel/output
-        run: pnpm --filter @site/marketing build
+        run: |
+          while IFS= read -r line; do
+            export "${line%%=*}=${line#*=}"
+          done < "$RUNNER_TEMP/build-env"
+          pnpm --filter @site/marketing build
 
       # The toolkit's prepare, as for previews: a fresh directory holding only .vercel/output, refusing symlinks,
       # files from outside the output and function configs that map files or set their own environment.
