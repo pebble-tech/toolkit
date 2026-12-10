@@ -654,6 +654,32 @@ describe.skipIf(skipped)(`@pebbletech/cms on Postgres${skipped ? ` (${skipReason
       expect(await response.text()).toContain('Invalid MIME type: image/svg+xml');
     });
 
+    test('by default media refuses a real MP4 uploaded through the CMS: video is opt-in', async () => {
+      const u32 = (n: number) => Buffer.from([n >>> 24, n >>> 16, n >>> 8, n].map((byte) => byte & 255));
+      const mp4 = Buffer.concat([
+        u32(24),
+        Buffer.from('ftypisom'),
+        u32(512),
+        Buffer.from('iso2'),
+        u32(40),
+        Buffer.from('free'),
+        Buffer.alloc(32),
+      ]);
+      const form = new FormData();
+      form.append('file', new Blob([new Uint8Array(mp4)], { type: 'video/mp4' }), 'clip.mp4');
+      form.append('_payload', JSON.stringify({ alt: 'x' }));
+      const response = await handleEndpoints({
+        config,
+        request: new Request('http://localhost:3000/api/media', {
+          method: 'POST',
+          headers: { authorization: editorAuth },
+          body: form,
+        }),
+      });
+      expect(response.status).toBe(400);
+      expect(await response.text()).toContain('video/mp4');
+    });
+
     test('media URLs are built from MEDIA_BASE_URL when read, not stored', async () => {
       const doc = await payload.db.create({
         collection: 'media',

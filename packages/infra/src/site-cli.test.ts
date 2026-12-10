@@ -496,6 +496,17 @@ describe.concurrent('the media hosts cache rule', () => {
     expect(RULE.action_parameters.browser_ttl).toEqual({ mode: 'respect_origin' });
   });
 
+  // Video seeks with `Range: bytes=...` requests, which R2 and Cloudflare answer with 206 natively. The only thing this
+  // repo puts in front of the media host is this rule, so it must stay out of the way: it sets no cache key, bypass or
+  // other parameter beyond cache on, origin-respecting TTLs and the three error statuses, and it never names a 2xx.
+  it('leaves range requests alone: it only turns caching on, respects the origin TTLs and skips three errors', () => {
+    expect(Object.keys(RULE.action_parameters).sort()).toEqual(['browser_ttl', 'cache', 'edge_ttl']);
+    expect(RULE.action_parameters.cache).toBe(true);
+    expect(Object.keys(RULE.action_parameters.edge_ttl).sort()).toEqual(['mode', 'status_code_ttl']);
+    expect(RULE.action_parameters.edge_ttl.status_code_ttl.every((entry) => entry.status_code >= 400)).toBe(true);
+    expect(RULE.action).toBe('set_cache_settings');
+  });
+
   it('adds the rule to an empty ruleset with one single-rule create, never replacing the ruleset', () => {
     const h = harness();
     expect(h.run().status).toBe(0);

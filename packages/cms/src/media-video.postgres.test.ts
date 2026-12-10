@@ -1,0 +1,234 @@
+import { randomBytes } from 'node:crypto';
+import https from 'node:https';
+import { syncBuiltinESMExports } from 'node:module';
+import { Readable, Writable } from 'node:stream';
+import { getPayload, handleEndpoints, type Payload, type SanitizedConfig } from 'payload';
+import pg from 'pg';
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
+
+import { DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_MAX_VIDEO_BYTES, createCmsConfig, seedFirstAdmin } from './index.js';
+
+// Video in the media collection, through the CMS: a real Payload on a real Postgres, driven through Payload's own REST
+// handler. R2 is the AWS SDK's HTTPS request, answered 200 and recorded. Skipped without DATABASE_URL, as in CI it fails.
+
+const skipped = !process.env.DATABASE_URL && !process.env.CI;
+const SUFFIX = randomBytes(4).toString('hex');
+const PASSWORD = randomBytes(12).toString('hex');
+const MB = 1024 * 1024;
+
+// The smallest real containers. An MP4 is an `ftyp` box (brand `isom`) then a `free` box that fills the rest, the
+// box structure Payload checks; `mp4(n)` is n bytes long. A WebM is an EBML header whose DocType is `webm`. Payload
+// sniffs the type from these bytes, so they are what the server sees from a browser upload of such a file.
+const u32 = (n: number) => Buffer.from([n >>> 24, n >>> 16, n >>> 8, n].map((byte) => byte & 255));
+const mp4 = (size = 64, brand = 'isom') =>
+  Buffer.concat([
+    u32(24),
+    Buffer.from('ftyp'),
+    Buffer.from(brand),
+    u32(512),
+    Buffer.from(brand),
+    Buffer.from('iso2'),
+    u32(size - 24),
+    Buffer.from('free'),
+    Buffer.alloc(size - 32),
+  ]);
+const WEBM = Buffer.concat([
+  Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x88, 0x42, 0x82, 0x84]),
+  Buffer.from('webm'),
+  Buffer.from([0x42, 0x87, 0x81, 0x04]),
+]);
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+  'base64'
+);
+// A PNG padded to the given size: trailing bytes after IEND do not change its detected type.
+const paddedPng = (size: number) => Buffer.concat([PNG, Buffer.alloc(size - PNG.length)]);
+
+function databaseUrl(database: string): string {
+  if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL is unset: CI must run this test against Postgres');
+  const url = new URL(process.env.DATABASE_URL);
+  url.pathname = `/${database}`;
+  return url.toString();
+}
+
+async function sql(database: string, query: string): Promise<void> {
+  const client = new pg.Client({ connectionString: databaseUrl(database) });
+  await client.connect();
+  try {
+    await client.query(query);
+  } finally {
+    await client.end();
+  }
+}
+
+function fakeR2(): { puts: string[]; restore: () => void } {
+  const puts: string[] = [];
+  const spy = vi.spyOn(https, 'request').mockImplementation(((options: https.RequestOptions, onResponse: never) => {
+    const request = new Writable({
+      write(_chunk, _encoding, done) {
+        done();
+      },
+      final(done) {
+        if (options.method === 'PUT') puts.push(String(options.path).split('?')[0]!);
+        const response = Object.assign(Readable.from([]), { statusCode: 200, statusMessage: 'OK', headers: {} });
+        (onResponse as (res: unknown) => void)(response);
+        done();
+      },
+    });
+    return Object.assign(request, { setTimeout: () => request, setNoDelay: () => {}, setSocketKeepAlive: () => {} });
+  }) as never);
+  syncBuiltinESMExports();
+  return {
+    puts,
+    restore: () => {
+      spy.mockRestore();
+      syncBuiltinESMExports();
+    },
+  };
+}
+
+interface Site {
+  database: string;
+  config: SanitizedConfig;
+  payload: Payload;
+  auth: string;
+}
+
+async function startSite(name: string, options: { mediaVideo?: boolean }): Promise<Site> {
+  const database = `pebbletech_cms_video_${name}_${SUFFIX}`;
+  await sql('postgres', `CREATE DATABASE ${database}`);
+  const config = await createCmsConfig({
+    databaseUrl: databaseUrl(database),
+    schemaPush: true,
+    collections: [{ slug: 'docs', upload: { mimeTypes: ['video/mp4', 'image/png'] }, fields: [] }],
+    storageCollections: ['docs'],
+    mediaVideo: options.mediaVideo,
+    storage: {
+      bucket: `video-${name}`,
+      accountId: 'test-account',
+      accessKeyId: 'test-key',
+      secretAccessKey: 'test-secret',
+      mediaBaseUrl: 'https://media.example',
+    },
+  });
+  const payload = await getPayload({ config });
+  const email = 'admin@example.com';
+  const call = async (path: string, body: unknown, auth?: string) => {
+    const response = await handleEndpoints({
+      config,
+      request: new Request(`http://localhost:3000/api${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(auth ? { authorization: auth } : {}) },
+        body: JSON.stringify(body),
+      }),
+    });
+    return { status: response.status, json: JSON.parse((await response.text()) || 'null') };
+  };
+  await seedFirstAdmin(payload, { email, password: PASSWORD });
+  const login = await call('/users/login', { email, password: PASSWORD });
+  if (login.status !== 200) throw new Error(`login answered ${login.status}`);
+  return { database, config, payload, auth: `JWT ${login.json.token}` };
+}
+
+async function stop(site?: Site): Promise<void> {
+  if (!site) return;
+  await site.payload.destroy();
+  const pool = (site.payload.db as unknown as { pool?: { ended: boolean; end(): Promise<void> } }).pool;
+  if (pool && !pool.ended) await pool.end();
+  await sql('postgres', `DROP DATABASE IF EXISTS ${site.database}`);
+}
+
+const upload = async (site: Site, collection: string, file: Buffer, type: string, name: string) => {
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(file)], { type }), name);
+  form.append('_payload', JSON.stringify({ alt: 'x' }));
+  const r2 = fakeR2();
+  try {
+    const response = await handleEndpoints({
+      config: site.config,
+      request: new Request(`http://localhost:3000/api/${collection}`, {
+        method: 'POST',
+        headers: { authorization: site.auth },
+        body: form,
+      }),
+    });
+    return { status: response.status, text: await response.text(), puts: r2.puts };
+  } finally {
+    r2.restore();
+  }
+};
+
+describe.skipIf(skipped)('video in the media collection, uploaded through the CMS', { timeout: 60_000 }, () => {
+  let on: Site;
+
+  beforeAll(async () => {
+    on = await startSite('on', { mediaVideo: true });
+  }, 120_000);
+
+  afterAll(() => stop(on));
+  test('media stores an MP4 and a WebM without resizing them', async () => {
+    for (const [file, type, name] of [
+      [mp4(), 'video/mp4', 'clip.mp4'],
+      [WEBM, 'video/webm', 'clip.webm'],
+    ] as const) {
+      const res = await upload(on, 'media', file, type, name);
+      expect(res.status).toBe(201);
+      const { doc } = JSON.parse(res.text);
+      expect(doc.mimeType).toBe(type);
+      // Only the original is written: no resized copy is made of a video.
+      expect(res.puts).toHaveLength(1);
+      expect(doc.url).toBe(`https://media.example${res.puts[0]}`);
+      expect(res.puts[0]).toMatch(new RegExp(`^/${name.split('.')[0]}(-\\d+)?\\.${name.split('.')[1]}$`));
+      expect(doc.sizes ?? {}).toEqual({});
+    }
+  });
+
+  test('media still refuses SVG, QuickTime and AVI', async () => {
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>');
+    const mov = mp4(64, 'qt  ');
+    const avi = Buffer.concat([
+      Buffer.from('RIFF'),
+      Buffer.from([0x24, 0, 0, 0]),
+      Buffer.from('AVI LIST'),
+      Buffer.alloc(8),
+    ]);
+    for (const [file, type, name] of [
+      [svg, 'image/svg+xml', 'x.svg'],
+      [mov, 'video/quicktime', 'x.mov'],
+      [avi, 'video/x-msvideo', 'x.avi'],
+    ] as const) {
+      const res = await upload(on, 'media', file, type, name);
+      expect(res.status).toBe(400);
+      expect(res.puts).toEqual([]);
+    }
+  });
+
+  test('a video is capped at 20 MB and an image stays at 10 MB', async () => {
+    expect(DEFAULT_MAX_VIDEO_BYTES).toBe(20 * MB);
+    const fifteen = await upload(on, 'media', mp4(15 * MB), 'video/mp4', 'fifteen.mp4');
+    expect(fifteen.status).toBe(201);
+    const exact = await upload(on, 'media', mp4(DEFAULT_MAX_VIDEO_BYTES - 1), 'video/mp4', 'exact.mp4');
+    expect(exact.status).toBe(201);
+    const bigVideo = await upload(on, 'media', mp4(DEFAULT_MAX_VIDEO_BYTES + 1), 'video/mp4', 'over.mp4');
+    // Payload's own limit, the larger cap, answers 413 before the file is read through.
+    expect(bigVideo.status).toBe(413);
+    expect(bigVideo.puts).toEqual([]);
+
+    // A PNG with its real header, padded to just over 10 MB (trailing bytes after IEND do not change its type).
+    const bigImage = await upload(on, 'media', paddedPng(DEFAULT_MAX_UPLOAD_BYTES + 1), 'image/png', 'over.png');
+    expect(bigImage.status).toBe(400);
+    expect(bigImage.puts).toEqual([]);
+    // An image cannot take the video cap by claiming to be a video: the type Payload detects decides.
+    const disguised = await upload(on, 'media', paddedPng(15 * MB), 'video/mp4', 'disguised.mp4');
+    expect(disguised.status).toBe(400);
+    expect(disguised.puts).toEqual([]);
+  });
+
+  test('the video cap does not raise the cap of another upload collection', async () => {
+    const ok = await upload(on, 'docs', paddedPng(DEFAULT_MAX_UPLOAD_BYTES), 'image/png', 'ok.png');
+    expect(ok.status).toBe(201);
+    const over = await upload(on, 'docs', mp4(15 * MB), 'video/mp4', 'over.mp4');
+    expect(over.status).toBe(400);
+    expect(over.puts).toEqual([]);
+  });
+});

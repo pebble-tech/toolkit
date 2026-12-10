@@ -57,6 +57,19 @@ export default createCmsConfig({
   endpoint. The endpoint does not affect `MEDIA_BASE_URL`; media URLs never derive from either.
 - An upload cap, `maxUploadBytes`, default 10 MB. Payload refuses to sign an upload URL for a larger file and signs
   `Content-Length` into the URL, so R2 refuses a different size. Uploads through the CMS itself are capped the same.
+- Video in media, opt in: `mediaVideo: true` makes media accept `video/mp4` and `video/webm` besides the raster
+  images, and nothing else (no SVG, no QuickTime, no AVI). Off by default, so media stays raster-only. Videos may be up
+  to 20 MB (`mediaVideo: { maxBytes }` sets that); images, and every other upload collection, stay at `maxUploadBytes`.
+  The per-type cap holds in a signed upload URL (the declared size, which is signed into the URL, is checked against the
+  file's type) and in an upload through the CMS (checked on the type Payload detects from the file, not the one it
+  claims). Payload has one global cap, so with video on that global cap is the larger of the two; the checks above are
+  what keep the video cap off images. A video is stored as it is: it gets no resized copies.
+  To adopt it, a site sets `mediaVideo: true` in `createCmsConfig`; nothing else changes. The media host must answer
+  `Range` requests for a browser to seek: R2's custom domain and Cloudflare do (206 with `Content-Range`), and the one
+  rule `pebble-infra site bootstrap` puts in front of the media host (`media-cache-<product>`) leaves ranges alone (a
+  test pins that). Neither is proven by a test here, because no real cloud call is made: they are R2 and Cloudflare
+  behaviour. Play a video with a plain `<video src>`; the bucket's CORS rule allows only the CMS to PUT, so a
+  `crossorigin` video would need a GET rule for the site's origin.
 - Signed uploads only for the collection's `upload.mimeTypes`. Payload itself checks that list only for uploads through
   the CMS, so this package wraps the signing endpoint to check it for browser uploads too.
 - `typescript.autoGenerate: false`. Outside production Payload otherwise spawns `payload generate:types` on every
