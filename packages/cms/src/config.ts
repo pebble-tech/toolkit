@@ -5,11 +5,13 @@ import { randomBytes } from 'node:crypto';
 import { APIError, buildConfig } from 'payload';
 import type {
   CollectionBeforeChangeHook,
+  CollectionAfterOperationHook,
   CollectionBeforeOperationHook,
   CollectionConfig,
   Config,
   GlobalConfig,
   PayloadHandler,
+  PayloadRequest,
   Plugin,
   SanitizedConfig,
 } from 'payload';
@@ -299,7 +301,15 @@ function storagePlugins(
 }
 
 // Where the size of the file as it arrived is kept for the request: Payload replaces `data.filesize` with the size of
-// the resized or re-encoded copy before `beforeChange` runs.
+// the resized or re-encoded copy before `beforeChange` runs. A request can run several operations, one inside another
+// (a hook that writes), so each operation pushes an entry (its collection, and its file's size or undefined without a
+// file) and removes it when it ends: a later operation never sees an earlier one's size, and a nested one leaves the
+// outer one's alone. Payload skips `afterOperation` when an operation throws, so a failed operation (one a hook
+// catches) leaves its entry behind; reading the last entry of the operation's own collection keeps that entry from
+// being taken for an outer upload in another collection's.
+// Not covered: a hook that catches the failure of an operation on the same collection as the outer upload leaves an
+// entry the outer upload then reads. Payload gives a hook nothing per operation to tell the two apart. What it costs is
+// the original-size check of that one upload, in a collection that resizes; Payload's own limit (the larger cap) holds.
 const ORIGINAL_SIZE = 'pebbletechUploadOriginalSize';
 
 /**
@@ -309,14 +319,26 @@ const ORIGINAL_SIZE = 'pebbletechUploadOriginalSize';
  */
 function capUploads(collection: CollectionConfig, uploadCap: UploadCap): CollectionConfig {
   if (!collection.upload) return collection;
+  const entries = (req: PayloadRequest) =>
+    (req.context[ORIGINAL_SIZE] ??= []) as { slug: string; size: number | undefined }[];
+  const ownIndex = (all: { slug: string }[]) => {
+    for (let i = all.length - 1; i >= 0; i--) if (all[i]!.slug === collection.slug) return i;
+    return -1;
+  };
   const remember: CollectionBeforeOperationHook = ({ args, req }) => {
-    const size = req.file?.size;
-    if (typeof size === 'number') req.context[ORIGINAL_SIZE] = size;
+    entries(req).push({ slug: collection.slug, size: req.file?.size });
     return args;
+  };
+  const forget: CollectionAfterOperationHook = ({ result, req }) => {
+    const all = entries(req);
+    const own = ownIndex(all);
+    if (own !== -1) all.splice(own, 1);
+    return result;
   };
   const hook: CollectionBeforeChangeHook = ({ data, req }) => {
     const { filesize, mimeType } = data as { filesize?: unknown; mimeType?: unknown };
-    const size = req.context[ORIGINAL_SIZE] ?? filesize;
+    const all = entries(req);
+    const size = all[ownIndex(all)]?.size ?? filesize;
     if (typeof size === 'number' && typeof mimeType === 'string') {
       const cap = uploadCap(collection.slug, mimeType);
       if (size > cap) {
@@ -331,6 +353,7 @@ function capUploads(collection: CollectionConfig, uploadCap: UploadCap): Collect
       ...collection.hooks,
       beforeOperation: [remember, ...(collection.hooks?.beforeOperation ?? [])],
       beforeChange: [hook, ...(collection.hooks?.beforeChange ?? [])],
+      afterOperation: [...(collection.hooks?.afterOperation ?? []), forget],
     },
   };
 }
