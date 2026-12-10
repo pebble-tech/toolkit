@@ -71,7 +71,16 @@ export default createCmsConfig({
   behaviour. Play a video with a plain `<video src>`; the bucket's CORS rule allows only the CMS to PUT, so a
   `crossorigin` video would need a GET rule for the site's origin.
 - Signed uploads only for the collection's `upload.mimeTypes`. Payload itself checks that list only for uploads through
-  the CMS, so this package wraps the signing endpoint to check it for browser uploads too.
+  the CMS, so this package wraps the signing endpoint to check it for browser uploads too. That check reads the type and
+  size the browser declares, not the file: the bytes go to R2 without passing through the CMS. The file is checked when
+  the browser then creates the document, because Payload reads the object back from R2 and holds its real type to the
+  collection's list and its real size to the cap. A file that fails there is refused, but it is already in the public
+  bucket and the refusal does not delete it (a test pins this): a PNG declared as `video/mp4`, or an SVG, sits
+  in the public bucket, and so does a file whose document is never created. Each such file can be as large as the
+  largest cap signed for its declared type: up to 20 MB with `mediaVideo` on (10 MB without). Signing for media is staff-only, so
+  only signed-in staff can leave them. Nothing in this package removes them and it sets no bucket
+  lifecycle rule; a rule that expires objects by age would also expire files in use. An operator who wants them gone
+  lists the bucket and deletes the keys that no media document names.
 - `typescript.autoGenerate: false`. Outside production Payload otherwise spawns `payload generate:types` on every
   start, and in a test, a script or a directory without the config that process never exits. Run
   `payload generate:types` yourself, under a timeout (`timeout 120 pnpm payload generate:types`).
