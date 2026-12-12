@@ -348,8 +348,8 @@ import {
   in `env` that would send libpq elsewhere. Call it with `PG_ADMIN_URL` in a global setup that creates and drops
   databases. `requireLocalUrl(label, url)` does the same for a CMS URL a test signs in to or uploads to. Neither puts the
   value in the message, because it may hold a password.
-- `startFakeR2({ port?, bucket? })` is an in-memory R2 at the S3 boundary: it keeps each PUT by its path-style key,
-  serves GET and HEAD of a kept object, answers S3's 404 otherwise and forgets on DELETE. Point `R2_ENDPOINT` at
+- `startFakeR2({ port?, bucket? })` is an in-memory R2 at the S3 boundary: it keeps each PUT, with its Content-Type, by its path-style key,
+  serves GET and HEAD of a kept object (with the Content-Type it was PUT with, `application/octet-stream` if none), answers S3's 404 otherwise and forgets on DELETE. Point `R2_ENDPOINT` at
   `http://127.0.0.1:<port>` (the default port is `FAKE_R2_PORT` or 45391). Start it in a global setup and ask it from a
   test with `fakeR2Client({ port?, bucket? })`, where `bucket` must be the bucket the CMS uploads to (default
   `test-bucket`; the fake serves any bucket named in the path): `has(key)`, `get(key)`, `keys(prefix)` and `failDeletes(on, only?)`, which makes

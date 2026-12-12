@@ -25,7 +25,7 @@ const defaultPort = () => Number(process.env.FAKE_R2_PORT ?? FAKE_R2_DEFAULT_POR
  */
 export function startFakeR2(options: FakeR2Options = {}): Promise<Server> {
   const bucket = options.bucket ?? FAKE_R2_DEFAULT_BUCKET;
-  const objects = new Map<string, Buffer>();
+  const objects = new Map<string, { body: Buffer; type: string }>();
   // Deletes that fail while switched on: every one (''), or only keys containing the text, such as a thumbnail's `-600x`.
   let failDeletes: string | undefined;
   const server = createServer((req, res) => {
@@ -56,7 +56,10 @@ export function startFakeR2(options: FakeR2Options = {}): Promise<Server> {
           res.end('<Error><Code>PreconditionFailed</Code></Error>');
           return;
         }
-        objects.set(path, Buffer.concat(chunks));
+        objects.set(path, {
+          body: Buffer.concat(chunks),
+          type: req.headers['content-type'] ?? 'application/octet-stream',
+        });
         res.writeHead(200, { etag: '"fake-etag"' });
         res.end();
         return;
@@ -72,9 +75,10 @@ export function startFakeR2(options: FakeR2Options = {}): Promise<Server> {
         res.end();
         return;
       }
-      const body = objects.get(path);
-      if ((req.method === 'GET' || req.method === 'HEAD') && body) {
-        res.writeHead(200, { 'content-length': body.length, etag: '"fake-etag"' });
+      const object = objects.get(path);
+      if ((req.method === 'GET' || req.method === 'HEAD') && object) {
+        const { body, type } = object;
+        res.writeHead(200, { 'content-length': body.length, 'content-type': type, etag: '"fake-etag"' });
         res.end(req.method === 'GET' ? body : undefined);
         return;
       }

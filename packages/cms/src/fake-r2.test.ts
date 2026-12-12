@@ -28,6 +28,24 @@ describe('the fake R2', () => {
     expect(await r2.get('stamps/a b.png')).toBeNull();
   });
 
+  test('keeps the PUT Content-Type and returns it on GET and HEAD, application/octet-stream when none was sent', async () => {
+    const { url } = await start();
+    await fetch(`${url}/test-bucket/docs/a.pdf`, {
+      method: 'PUT',
+      body: Buffer.from('%PDF-'),
+      headers: { 'content-type': 'application/pdf' },
+    });
+    await fetch(`${url}/test-bucket/docs/raw`, { method: 'PUT', body: Buffer.from([1]) });
+    for (const method of ['GET', 'HEAD']) {
+      expect((await fetch(`${url}/test-bucket/docs/a.pdf`, { method })).headers.get('content-type')).toBe(
+        'application/pdf'
+      );
+      expect((await fetch(`${url}/test-bucket/docs/raw`, { method })).headers.get('content-type')).toBe(
+        'application/octet-stream'
+      );
+    }
+  });
+
   test('answers an object it does not hold with S3 NoSuchKey', async () => {
     const { url } = await start();
     const res = await fetch(`${url}/test-bucket/missing.png`);

@@ -157,7 +157,7 @@ const SIGNED_URL_PATH = '/storage-s3-generate-signed-url';
 /**
  * Payload signs a browser upload for any MIME type except SVG and XML; the collection's `upload.mimeTypes` is only
  * checked for uploads through the CMS. This wraps the signing endpoint so the collection's list holds for the signed
- * PUT to R2 too, so nothing but the listed types reaches the public media origin.
+ * PUT to R2 too, so nothing but the listed types reaches the public media origin. It also refuses a client `docPrefix`.
  */
 const signOnlyAllowedTypes =
   (serverOnly: ReadonlySet<string>, uploadCap?: UploadCap): Plugin =>
@@ -168,9 +168,14 @@ const signOnlyAllowedTypes =
       const sign: PayloadHandler = endpoint.handler;
       const handler: PayloadHandler = async (req) => {
         if (!req.json) throw new APIError('Content-Type expected to be application/json', 400);
-        const body = (await req.json()) as { collectionSlug?: unknown; mimeType?: unknown };
+        const body = (await req.json()) as { collectionSlug?: unknown; mimeType?: unknown; docPrefix?: unknown };
         if (serverOnly.has(String(body.collectionSlug))) {
           throw new APIError(`${String(body.collectionSlug)} does not accept signed browser uploads`, 403);
+        }
+        // Payload takes `docPrefix` from the body as the key's folder. Each collection's folder is set in config, so a
+        // browser may not choose one. An empty one names nothing.
+        if (body.docPrefix !== undefined && body.docPrefix !== null && body.docPrefix !== '') {
+          throw new APIError('docPrefix is not accepted: the upload folder is set by the CMS', 400);
         }
         const upload = req.payload.collections[String(body.collectionSlug)]?.config.upload;
         const allowed = upload && typeof upload === 'object' ? (upload.mimeTypes ?? []) : [];
