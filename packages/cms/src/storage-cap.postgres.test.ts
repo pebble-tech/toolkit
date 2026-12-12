@@ -123,8 +123,14 @@ async function startSite(): Promise<Site> {
     const config = await createCmsConfig({
       databaseUrl: databaseUrl(database),
       schemaPush: true,
-      collections: [{ slug: 'documents', upload: { mimeTypes: ['application/pdf'] }, fields: [] }],
-      storageCollections: [{ slug: 'documents', maxBytes: DOCUMENTS_CAP }],
+      collections: [
+        { slug: 'documents', upload: { mimeTypes: ['application/pdf'] }, fields: [] },
+        { slug: 'sealed', upload: { mimeTypes: ['application/pdf'] }, fields: [] },
+      ],
+      storageCollections: [
+        { slug: 'documents', maxBytes: DOCUMENTS_CAP },
+        { slug: 'sealed', clientUploads: false, maxBytes: DOCUMENTS_CAP },
+      ],
       storage: {
         bucket: 'cap-bucket',
         accountId: 'test-account',
@@ -219,6 +225,12 @@ describe.skipIf(skipped)('a per-collection upload cap on a storage collection', 
     const over = await sign('media', 'image/png', 11 * MB, 'a.png');
     expect(over.status).toBe(400);
     expect(over.text).toContain('Exceeded file size limit');
+  });
+
+  test('a collection with a cap and clientUploads: false is never signed, whatever the size', async () => {
+    const refused = await sign('sealed', 'application/pdf', 1000, 'a.pdf');
+    expect(refused.status).toBe(403);
+    expect(refused.text).toContain('does not accept signed browser uploads');
   });
 
   test("an image is still refused for documents by the collection's type list", async () => {
