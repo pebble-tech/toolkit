@@ -200,7 +200,13 @@ describe.skipIf(skipped)('a per-collection upload cap on a storage collection', 
 
   afterAll(() => stop(site));
 
-  const sign = async (collectionSlug: string, mimeType: string, filesize: number, filename = 'file.bin', extra: Record<string, unknown> = {}) => {
+  const sign = async (
+    collectionSlug: string,
+    mimeType: string,
+    filesize: number,
+    filename = 'file.bin',
+    extra: Record<string, unknown> = {}
+  ) => {
     const response = await handleEndpoints({
       config: site.config,
       request: new Request('http://localhost:3000/api/storage-s3-generate-signed-url', {
