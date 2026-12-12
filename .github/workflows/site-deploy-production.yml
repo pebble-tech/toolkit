@@ -128,7 +128,7 @@ jobs:
       # A reusable workflow cannot `uses: ./`, and `uses:` takes no expression: the setup action at the toolkit commit
       # tagged @pebbletech/infra@0.12.0, the one the sites' copies pinned (unchanged since).
       - name: Set up pnpm, Node.js, the dependencies and the Pulumi CLI
-        uses: pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881 # @pebbletech/infra@0.12.0
+        uses: pebble-tech/toolkit/.github/actions/setup@17b651ddb35abc159775b0b0f05426222f512487 # @pebbletech/infra@0.14.1
 
       # The same check as site-build.yml's build-env step (that file cannot share it: a reusable workflow cannot
       # `uses: ./` and a shared action would have to name a toolkit sha that does not exist yet), with two differences.
@@ -356,7 +356,7 @@ jobs:
           ref: ${{ needs.gate.outputs.sha }}
 
       - name: Set up pnpm, Node.js and the dependencies
-        uses: pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881 # @pebbletech/infra@0.12.0
+        uses: pebble-tech/toolkit/.github/actions/setup@17b651ddb35abc159775b0b0f05426222f512487 # @pebbletech/infra@0.14.1
         with:
           pulumi: false
 
