@@ -411,3 +411,55 @@ describe('video in media', () => {
     expect((await createCmsConfig({ storage: r2 })).upload.requestSizeLimit).toBeUndefined();
   });
 });
+
+describe('a byte cap on a storage collection', () => {
+  const MB = 1024 * 1024;
+  const pdfs = { slug: 'documents', upload: { mimeTypes: ['application/pdf'] }, fields: [] };
+
+  test.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1])(
+    'a maxBytes of %s throws at config build',
+    (maxBytes) => {
+      expect(() =>
+        createCmsConfig({ storage: r2, collections: [pdfs], storageCollections: [{ slug: 'documents', maxBytes }] })
+      ).toThrow('storageCollections documents: maxBytes must be a positive whole number of bytes');
+    }
+  );
+
+  test('media takes no collection cap: its caps are maxUploadBytes and mediaVideo', () => {
+    expect(() => createCmsConfig({ storage: r2, storageCollections: [{ slug: 'media', maxBytes: MB }] })).toThrow(
+      'media'
+    );
+  });
+
+  test('Payload takes the largest cap, and without a maxBytes nothing changes', async () => {
+    const capped = await createCmsConfig({
+      storage: r2,
+      collections: [pdfs],
+      storageCollections: [{ slug: 'documents', maxBytes: 100 * MB }],
+    });
+    expect(capped.upload.limits?.fileSize).toBe(100 * MB + 1);
+    expect(capped.upload.requestSizeLimit).toBe(101 * MB);
+    const plain = await createCmsConfig({ storage: r2, collections: [pdfs], storageCollections: ['documents'] });
+    expect(plain.upload.limits?.fileSize).toBe(DEFAULT_MAX_UPLOAD_BYTES);
+    expect(plain.upload.requestSizeLimit).toBeUndefined();
+    // An entry that only opts out of client uploads sets no cap either.
+    const serverOnly = await createCmsConfig({
+      storage: r2,
+      collections: [pdfs],
+      storageCollections: [{ slug: 'documents', clientUploads: false }],
+    });
+    expect(serverOnly.upload.limits?.fileSize).toBe(DEFAULT_MAX_UPLOAD_BYTES);
+  });
+
+  test('a capped collection that also opts out of client uploads is still server-only', async () => {
+    const config = await createCmsConfig({
+      storage: r2,
+      collections: [pdfs],
+      storageCollections: [{ slug: 'documents', clientUploads: false, maxBytes: 100 * MB }],
+    });
+    expect(config.upload.limits?.fileSize).toBe(100 * MB + 1);
+    expect(config.collections.find((collection) => collection.slug === 'documents')?.upload).toMatchObject({
+      disableLocalStorage: true,
+    });
+  });
+});
