@@ -65,7 +65,7 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "oxlint": "1.89.0",
+    "oxlint": "1.97.0",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },
