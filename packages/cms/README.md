@@ -77,6 +77,8 @@ export default createCmsConfig({
   largest cap, so the per-collection check is what refuses. `maxBytes` must be a positive whole number or `createCmsConfig`
   throws; media cannot take one (use `maxUploadBytes` and `mediaVideo`); it may be combined with `clientUploads: false`.
   A plain slug is unchanged. It does not add a type: the collection's `mimeTypes` still decide what is accepted.
+  Vercel refuses request bodies over 4.5 MB, so a cap above 4.5 MB needs signed uploads: `clientUploads: false` with a
+  bigger cap is unreachable from a browser on Vercel.
 - Signed uploads only for the collection's `upload.mimeTypes`. Payload itself checks that list only for uploads through
   the CMS, so this package wraps the signing endpoint to check it for browser uploads too. That check reads the type and
   size the browser declares, not the file: the bytes go to R2 without passing through the CMS. R2 holds the PUT to the
