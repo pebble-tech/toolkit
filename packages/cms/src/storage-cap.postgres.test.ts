@@ -200,13 +200,13 @@ describe.skipIf(skipped)('a per-collection upload cap on a storage collection', 
 
   afterAll(() => stop(site));
 
-  const sign = async (collectionSlug: string, mimeType: string, filesize: number, filename = 'file.bin') => {
+  const sign = async (collectionSlug: string, mimeType: string, filesize: number, filename = 'file.bin', extra: Record<string, unknown> = {}) => {
     const response = await handleEndpoints({
       config: site.config,
       request: new Request('http://localhost:3000/api/storage-s3-generate-signed-url', {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: site.auth },
-        body: JSON.stringify({ collectionSlug, filename, mimeType, filesize }),
+        body: JSON.stringify({ collectionSlug, filename, mimeType, filesize, ...extra }),
       }),
     });
     return { status: response.status, text: await response.text() };
@@ -218,6 +218,22 @@ describe.skipIf(skipped)('a per-collection upload cap on a storage collection', 
     const over = await sign('documents', 'application/pdf', 101 * MB, 'a.pdf');
     expect(over.status).toBe(400);
     expect(over.text).toContain('Exceeded file size limit');
+  });
+
+  test('a client docPrefix is refused for every storage collection, and signing without one still works', async () => {
+    for (const [slug, type] of [
+      ['documents', 'application/pdf'],
+      ['media', 'image/png'],
+    ] as const) {
+      for (const docPrefix of ['other', '../..', '/']) {
+        const refused = await sign(slug, type, 1000, 'a.bin', { docPrefix });
+        expect(refused.status).toBe(400);
+        expect(refused.text).toContain('docPrefix');
+      }
+      expect((await sign(slug, type, 1000, 'a.bin')).status).toBe(200);
+      // An empty prefix names nothing, so it is the same as none.
+      expect((await sign(slug, type, 1000, 'a.bin', { docPrefix: '' })).status).toBe(200);
+    }
   });
 
   test('the documents cap does not leak: an 11 MB image signed for media is refused, 10 MB is signed', async () => {

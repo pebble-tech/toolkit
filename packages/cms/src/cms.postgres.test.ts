@@ -544,7 +544,6 @@ describe.skipIf(skipped)(`@pebbletech/cms on Postgres${skipped ? ` (${skipReason
       const attempts = [
         { filename: 'stamp.png' },
         { filename: '../stamp.png' },
-        { filename: '/stamp.png', docPrefix: '../..' },
         { filename: 'stamp.png', docPrefix: '' },
       ];
       for (const attempt of attempts) {
