@@ -60,9 +60,12 @@ export interface CmsConfigOptions {
   /**
    * Upload collections besides media that store files in R2. A plain slug gets signed browser uploads like media. Write
    * `{ slug, clientUploads: false }` for a collection whose files must pass its own server-side checks: the signing
-   * endpoint refuses it for every user and the admin uploads through the CMS instead.
+   * endpoint refuses it for every user and the admin uploads through the CMS instead. `{ slug, maxBytes }` gives that
+   * collection its own byte cap, for a collection of large files such as PDFs, so `maxUploadBytes` need not rise for
+   * every upload: the cap holds in a signed R2 upload URL and in an upload through the CMS alike, and every other upload
+   * collection, media included, keeps `maxUploadBytes`. `maxBytes` and `clientUploads: false` may be combined; not on media.
    */
-  storageCollections?: (string | { slug: string; clientUploads: false })[];
+  storageCollections?: (string | { slug: string; clientUploads?: false; maxBytes?: number })[];
   /** Largest file accepted, in bytes, both in a signed R2 upload URL and in an upload through the CMS. Default 10 MB. */
   maxUploadBytes?: number;
   /**
@@ -146,7 +149,7 @@ function storageFromEnv(): R2StorageOptions | undefined {
   throw new Error(`R2 storage needs ${missing.join(', ')} (NODE_ENV=${process.env.NODE_ENV ?? 'unset'})`);
 }
 
-/** The largest file, in bytes, a collection accepts of a MIME type. */
+/** The largest file, in bytes, a collection accepts of a MIME type: its own cap, else the video or the upload cap. */
 type UploadCap = (collectionSlug: string, mimeType: string) => number;
 
 const SIGNED_URL_PATH = '/storage-s3-generate-signed-url';
@@ -285,13 +288,17 @@ function storagePlugins(
   entries: NonNullable<CmsConfigOptions['storageCollections']>,
   uploadCap?: UploadCap
 ): Plugin[] {
-  const serverOnly = entries.filter((entry) => typeof entry === 'object').map((entry) => entry.slug);
+  const serverOnly = entries
+    .filter((entry) => typeof entry === 'object' && entry.clientUploads === false)
+    .map((entry) => (entry as { slug: string }).slug);
   if (serverOnly.includes(MEDIA_SLUG)) {
     throw new Error(
       'storageCollections cannot opt media out of signed client uploads: the media library uploads from the browser'
     );
   }
-  const signed = entries.filter((entry) => typeof entry === 'string').filter((slug) => !serverOnly.includes(slug));
+  const signed = entries
+    .map((entry) => (typeof entry === 'string' ? entry : entry.slug))
+    .filter((slug) => !serverOnly.includes(slug));
   const endpoint = r2Endpoint(storage);
   return [
     r2Plugin(storage, endpoint, [MEDIA_SLUG, ...signed], true),
@@ -396,12 +403,27 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
   if (!Number.isSafeInteger(maxVideoBytes) || maxVideoBytes <= 0) {
     throw new Error('mediaVideo.maxBytes must be a positive whole number of bytes');
   }
-  // Payload has one cap for every upload (`upload.limits.fileSize`), so with video on it must be the larger one, and the
-  // per-type caps below hold the rest: a video's cap never applies to an image or to another collection.
-  const uploadCap: UploadCap | undefined = video
-    ? (slug, mimeType) =>
-        slug === MEDIA_SLUG && MEDIA_VIDEO_MIME_TYPES.includes(mimeType) ? maxVideoBytes : maxUploadBytes
-    : undefined;
+  const collectionCaps = new Map<string, number>();
+  for (const entry of options.storageCollections ?? []) {
+    if (typeof entry === 'string' || entry.maxBytes === undefined) continue;
+    if (entry.slug === MEDIA_SLUG) {
+      throw new Error('storageCollections cannot give media a maxBytes: its caps are maxUploadBytes and mediaVideo');
+    }
+    if (!Number.isSafeInteger(entry.maxBytes) || entry.maxBytes <= 0) {
+      throw new Error(`storageCollections ${entry.slug}: maxBytes must be a positive whole number of bytes`);
+    }
+    collectionCaps.set(entry.slug, entry.maxBytes);
+  }
+  // Payload has one cap for every upload (`upload.limits.fileSize`), so with video or a collection cap on it must be the
+  // largest one, and the per-type and per-collection caps below hold the rest: a video's cap never applies to an image
+  // or to another collection, and a collection's cap never applies to another collection or to media.
+  const uploadCap: UploadCap | undefined =
+    video || collectionCaps.size > 0
+      ? (slug, mimeType) =>
+          collectionCaps.get(slug) ??
+          (video && slug === MEDIA_SLUG && MEDIA_VIDEO_MIME_TYPES.includes(mimeType) ? maxVideoBytes : maxUploadBytes)
+      : undefined;
+  const largestCap = Math.max(maxUploadBytes, ...(video ? [maxVideoBytes] : []), ...collectionCaps.values());
   const locales = options.locales ?? ['en'];
   if (locales.length === 0) throw new Error('locales must name at least one locale');
   const storage = options.storage ?? storageFromEnv();
@@ -438,7 +460,7 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
       declare: false,
       ...(options.typesOutputFile ? { outputFile: options.typesOutputFile } : {}),
     },
-    upload: uploadLimits(uploadCap ? Math.max(maxUploadBytes, maxVideoBytes) : maxUploadBytes, Boolean(uploadCap)),
+    upload: uploadLimits(largestCap, Boolean(uploadCap)),
     db: postgresAdapter({
       schemaName: CMS_SCHEMA,
       push: options.schemaPush ?? false,
