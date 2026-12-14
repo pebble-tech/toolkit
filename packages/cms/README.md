@@ -95,6 +95,8 @@ export default createCmsConfig({
   upload collection names: other upload collections store their files in the same bucket, so a comparison with media
   alone would delete their live files. Skip objects younger than 24 hours: an object is in the bucket before its
   document exists, so a recent one may still be about to be used.
+- The key of a signed upload is Payload's: `<uuid>/<filename>`, a new uuid v4 for every sign, so a re-upload never reuses a
+  key, and a name that clashes with a live document is signed as `<name>-1`. A test pins this (`media-video.postgres.test.ts`).
 - `typescript.autoGenerate: false`. Outside production Payload otherwise spawns `payload generate:types` on every
   start, and in a test, a script or a directory without the config that process never exits. Run
   `payload generate:types` yourself, under a timeout (`timeout 120 pnpm payload generate:types`).
