@@ -195,7 +195,7 @@ describe.skipIf(skipped)('hashStaffUploadNames on an upload collection', { timeo
     expect(doc.filename).toBe(`cover-photo-${sha8Of(bodies.get(key)!)}.webp`);
     expect(doc.filename).not.toContain(sha8Of(sent));
     expect(puts.some((path) => path.endsWith(`/crops/${doc.sizes!.thumb!.filename}`))).toBe(true);
-    expect(doc.sizes!.thumb!.filename).toBe(`${doc.filename.replace(/\.webp$/, '')}-2x2.png`);
+    expect(doc.sizes!.thumb!.filename).toBe(`${doc.filename.replace(/\.webp$/, '')}-thumb.png`);
   });
 
   test('two crops of one original are stored under two names, the same crop under one', async () => {

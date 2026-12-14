@@ -183,15 +183,24 @@ describe('hashStoredUploadNames', () => {
       sizes: { thumb },
     });
     expect(result.sizes).toEqual({
-      thumb: { filename: `cover-${sha8(stored)}-300x200.webp`, width: 300 },
+      thumb: { filename: `cover-${sha8(stored)}-thumb.webp`, width: 300 },
       card: { filename: null },
     });
+    const same = await run({
+      data: {
+        filename: 'Cover.webp',
+        sizes: { thumb: { filename: 'Cover-300x200.webp' }, square: { filename: 'Cover-300x200.webp' } },
+      },
+      sizes: { thumb, square: thumb },
+    });
+    const names = Object.values(same.sizes as Record<string, { filename: string }>).map((size) => size.filename);
+    expect(new Set(names).size).toBe(2);
     const clash = await run({
       data: { filename: 'Cover.webp', sizes: { thumb: { filename: 'Cover-300x200.webp' } } },
       sizes: { thumb },
       taken: [`cover-${sha8(stored)}.webp`],
     });
-    expect(clash.sizes).toEqual({ thumb: { filename: `cover-${sha8(stored)}-1-300x200.webp` } });
+    expect(clash.sizes).toEqual({ thumb: { filename: `cover-${sha8(stored)}-1-thumb.webp` } });
   });
 
   test('counts up like Payload when the stored bytes are already a document, but not for the document itself', async () => {

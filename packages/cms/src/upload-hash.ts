@@ -102,7 +102,7 @@ async function freeFilename(
  *
  * The name is `<readable base of the sent name>-<sha8 of the stored bytes>.<extension Payload settled on>`, so a
  * `formatOptions` conversion to webp gives `.webp`, and Payload's `-1` clash suffix never reaches the base. Each
- * generated size is named from the main file's final name (`cover-<sha8>-300x200.png`), so no two documents share a size key. The format is the same as
+ * generated size is named from the main file's final name (`cover-<sha8>-thumb.png`), so no two documents, and no two sizes of one document, share a key. The format is the same as
  * `hashStaffUploadNames`, so a site that swaps one for the other keeps its names for an uncropped, unconverted upload.
  *
  * `filename` is unique, so the same stored bytes uploaded for a second document are stored as `<name>-1`, as Payload
@@ -135,11 +135,8 @@ export function hashStoredUploadNames(options: HashStaffUploadNamesOptions = {})
       next.sizes = Object.fromEntries(
         Object.entries(sizes).map(([name, size]) => {
           if (!size?.filename || !buffers[name]) return [name, size];
-          const parts = /(?:-(\d+x\d+))?(\.[a-z0-9]{1,5})?$/i.exec(size.filename);
-          return [
-            name,
-            { ...size, filename: `${stem}-${parts?.[1] ?? readableBase(name)}${parts?.[2]?.toLowerCase() ?? ''}` },
-          ];
+          const ext = /(\.[a-z0-9]{1,5})$/i.exec(size.filename)?.[1]?.toLowerCase() ?? '';
+          return [name, { ...size, filename: `${stem}-${readableBase(name)}${ext}` }];
         })
       );
     }
