@@ -38,5 +38,5 @@ export {
 } from './users.js';
 export type { SeedFirstAdminOptions, UsersOptions } from './users.js';
 export * from './site.js';
-export { hashStaffUploadNames, hashedStaffName, readableBase } from './upload-hash.js';
+export { hashStaffUploadNames, hashStoredUploadNames, hashedStaffName, readableBase } from './upload-hash.js';
 export type { HashStaffUploadNamesOptions } from './upload-hash.js';

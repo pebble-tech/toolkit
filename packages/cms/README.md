@@ -363,6 +363,37 @@ a collection that uses this hook as `{ slug: 'photos', clientUploads: false }` (
 Do not add the hook to a collection whose importer already names files `<slug>-<sha8>` unless the importer's role is in
 `skipRoles`: a second hash would change every key it set.
 
+### Hash the stored bytes: `hashStoredUploadNames`
+
+`hashStaffUploadNames` hashes the bytes the browser sent. Payload changes them afterwards: a crop or resize from the
+admin's image editor, the collection's `resizeOptions` and `formatOptions`, and every `imageSizes` file. Two crops of
+one original so share a name, and a deleted-then-recropped upload reuses a key with different bytes, the cache problem
+the hash is for.
+
+`hashStoredUploadNames({ skipRoles })` is a `beforeChange` hook, which runs after Payload processed the file and before
+the storage plugin uploads it. It names the file `<readable base of the sent name>-<sha8 of the stored bytes>.<ext>`,
+with the extension Payload settled on (`.webp` after a `formatOptions` conversion), and names each generated size
+from the main file's final name (`cover-1a2b3c4d-thumb.png`, after its `imageSizes` name), so two documents never share a size key. The format is the one above, so an upload that is not cropped or
+converted keeps the name `hashStaffUploadNames` gave it. `filename` is unique, so the same stored bytes uploaded for a
+second document are stored as `<name>-1`. A re-crop that hands the stored name back (an update whose file name is the stored name)
+(`cover-1a2b3c4d.png`) drops that hash before adding the new one, so the name never grows. An `imageSizes` name that
+starts with digits (`'2'`, `'1-thumb'`), or two names that reduce to one (`card_sm`, `card-sm`), throws on the first upload,
+because their keys would collide.
+
+```ts
+export const Photos: CollectionConfig = {
+  slug: 'photos',
+  hooks: { beforeChange: [hashStoredUploadNames({ skipRoles: ['importer'] })] }, // replaces the beforeOperation hook
+  upload: { formatOptions: { format: 'webp' } },
+  fields: [],
+};
+```
+
+Use it instead of `hashStaffUploadNames`, not with it. The same rules hold: the collection is `clientUploads: false`, a
+temp file and a skipped role keep their name. It also needs the storage plugin's default of no local files
+(`disableLocalStorage`), because Payload writes local files under its own name before the hook runs. To adopt, swap the
+hook in the collection config; no stored key changes for a file that is not cropped or converted.
+
 A site that carries its own copy (bfa-web's `Photos.ts` has `readableBase`, `hashedStaffName` and `hashStaffUpload`)
 deletes it and imports `hashStaffUploadNames`. The format is the same, so a new upload gets the same stored key as
 before and no migration is needed.
