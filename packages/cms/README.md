@@ -375,7 +375,10 @@ the storage plugin uploads it. It names the file `<readable base of the sent nam
 with the extension Payload settled on (`.webp` after a `formatOptions` conversion), and names each generated size
 from the main file's final name (`cover-1a2b3c4d-thumb.png`, after its `imageSizes` name), so two documents never share a size key. The format is the one above, so an upload that is not cropped or
 converted keeps the name `hashStaffUploadNames` gave it. `filename` is unique, so the same stored bytes uploaded for a
-second document are stored as `<name>-1`.
+second document are stored as `<name>-1`. A re-crop that hands the stored name back
+(`cover-1a2b3c4d.png`) drops that hash before adding the new one, so the name never grows. An `imageSizes` name that
+reduces to digits only (`'2'`), or two names that reduce to one (`card_sm`, `card-sm`), throws on the first upload,
+because their keys would collide.
 
 ```ts
 export const Photos: CollectionConfig = {

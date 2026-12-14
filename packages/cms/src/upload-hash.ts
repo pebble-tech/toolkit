@@ -77,6 +77,7 @@ async function freeFilename(
   const stem = dot > 0 ? name.slice(0, dot) : name;
   const ext = dot > 0 ? name.slice(dot) : '';
   for (let n = 0; ; n++) {
+    if (n > 1000) throw new Error(`hashStoredUploadNames: no free filename for ${name} after 1000 tries`);
     const candidate = n === 0 ? name : `${stem}-${n}${ext}`;
     const { totalDocs } = await req.payload.find({
       collection: slug as never,
@@ -88,6 +89,29 @@ async function freeFilename(
       req,
     });
     if (totalDocs === 0) return candidate;
+  }
+}
+
+// A size key is `<main stem>-<readableBase(size name)>`. A base of digits only equals the `-<n>` clash suffix of a second
+// document's main file, and two names with one base (`card_sm`, `card-sm`) would share a key, so both are refused.
+function assertDistinctSizeNames(upload: unknown): void {
+  const sizes =
+    (typeof upload === 'object' && upload ? (upload as { imageSizes?: { name: string }[] }).imageSizes : []) ?? [];
+  const seen = new Map<string, string>();
+  for (const { name } of sizes) {
+    const base = readableBase(name);
+    if (/^\d+$/.test(base)) {
+      throw new Error(
+        `hashStoredUploadNames: image size "${name}" reduces to digits only; rename it (such as "size-${name}")`
+      );
+    }
+    const other = seen.get(base);
+    if (other !== undefined) {
+      throw new Error(
+        `hashStoredUploadNames: image sizes "${other}" and "${name}" both reduce to "${base}"; rename one`
+      );
+    }
+    seen.set(base, name);
   }
 }
 
@@ -105,6 +129,8 @@ async function freeFilename(
  * generated size is named from the main file's final name (`cover-<sha8>-thumb.png`), so no two documents, and no two sizes of one document, share a key. The format is the same as
  * `hashStaffUploadNames`, so a site that swaps one for the other keeps its names for an uncropped, unconverted upload.
  *
+ * A hash Payload's re-crop hands back inside the sent name (`cover-1a2b3c4d.png`) is dropped before the new one is added.
+ * An image size whose name reduces to digits only, or two sizes whose names reduce to one, throw on the first upload.
  * `filename` is unique, so the same stored bytes uploaded for a second document are stored as `<name>-1`, as Payload
  * does for a clash.
  *
@@ -120,7 +146,9 @@ export function hashStoredUploadNames(options: HashStaffUploadNamesOptions = {})
     const file = req.file;
     if (!file?.data?.length || file.clientUploadContext || hasRole(req.user, ...skipRoles)) return data;
     if (typeof data.filename !== 'string') return data;
-    const sent = readableBase(file.name);
+    assertDistinctSizeNames(collection.upload);
+    // A re-crop with no new file refetches the stored `cover-<sha8>.png`: drop the hash it carries, or the name grows.
+    const sent = readableBase(file.name).replace(/-[0-9a-f]{8}(-\d+)?$/, '') || 'photo';
     const dot = data.filename.lastIndexOf('.');
     const hashed = hashedStaffName(`${sent}${dot > 0 ? data.filename.slice(dot) : ''}`, file.data);
     const filename = await freeFilename(hashed, collection.slug, originalDoc, req);
@@ -132,16 +160,11 @@ export function hashStoredUploadNames(options: HashStaffUploadNamesOptions = {})
     const sizes = data.sizes as Record<string, { filename?: string | null } | undefined> | undefined;
     const buffers = req.payloadUploadSizes;
     if (sizes && buffers) {
-      // Two size names can normalize to one (`Thumb`, `thumb`, `a_b`, `a-b`): count up, so no two sizes share a key.
-      const used = new Set<string>([filename]);
       next.sizes = Object.fromEntries(
         Object.entries(sizes).map(([name, size]) => {
           if (!size?.filename || !buffers[name]) return [name, size];
           const ext = /(\.[a-z0-9]{1,5})$/i.exec(size.filename)?.[1]?.toLowerCase() ?? '';
-          let sized = `${stem}-${readableBase(name)}${ext}`;
-          for (let n = 1; used.has(sized); n++) sized = `${stem}-${readableBase(name)}-${n}${ext}`;
-          used.add(sized);
-          return [name, { ...size, filename: sized }];
+          return [name, { ...size, filename: `${stem}-${readableBase(name)}${ext}` }];
         })
       );
     }

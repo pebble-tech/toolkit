@@ -122,6 +122,7 @@ describe('hashStoredUploadNames', () => {
       role?: string;
       sizes?: Record<string, Buffer>;
       taken?: string[];
+      imageSizes?: { name: string }[];
       own?: string;
     } = {},
     skipRoles: string[] = ['importer']
@@ -134,7 +135,7 @@ describe('hashStoredUploadNames', () => {
     const data = over.data ?? { filename: 'Cover.webp' };
     const taken = over.taken ?? [];
     return (await hashStoredUploadNames({ skipRoles })({
-      collection: { slug: 'pictures' },
+      collection: { slug: 'pictures', upload: { imageSizes: over.imageSizes ?? [] } },
       data,
       operation: over.operation ?? 'create',
       originalDoc: over.own ? { id: over.own } : undefined,
@@ -192,15 +193,12 @@ describe('hashStoredUploadNames', () => {
         sizes: {
           thumb: { filename: 'Cover-300x200.webp' },
           square: { filename: 'Cover-300x200.webp' },
-          Thumb: { filename: 'Cover-300x200.webp' },
-          a_b: { filename: 'Cover-300x200.webp' },
-          'a-b': { filename: 'Cover-300x200.webp' },
         },
       },
-      sizes: { thumb, square: thumb, Thumb: thumb, a_b: thumb, 'a-b': thumb },
+      sizes: { thumb, square: thumb },
     });
     const names = Object.values(same.sizes as Record<string, { filename: string }>).map((size) => size.filename);
-    expect(new Set(names).size).toBe(5);
+    expect(new Set(names).size).toBe(2);
     const clash = await run({
       data: { filename: 'Cover.webp', sizes: { thumb: { filename: 'Cover-300x200.webp' } } },
       sizes: { thumb },
@@ -216,6 +214,30 @@ describe('hashStoredUploadNames', () => {
       `cover-${sha8(stored)}-2.webp`
     );
     expect((await run({ operation: 'update', own: 'doc-1' })).filename).toBe(name);
+  });
+
+  test('refuses an image size named in digits only, and two sizes whose names reduce to one', async () => {
+    await expect(run({ imageSizes: [{ name: '2' }] })).rejects.toThrow(/digits only/);
+    await expect(run({ imageSizes: [{ name: 'card_sm' }, { name: 'card-sm' }] })).rejects.toThrow(/both reduce/);
+    expect((await run({ imageSizes: [{ name: 'card' }, { name: 'thumb' }] })).filename).toBe(
+      `cover-${sha8(stored)}.webp`
+    );
+  });
+
+  test('a re-crop of a stored file keeps one hash in the name instead of stacking them', async () => {
+    const recrop = { name: 'cover-aaaa1111.png', data: stored };
+    expect((await run({ file: recrop })).filename).toBe(`cover-${sha8(stored)}.webp`);
+    expect((await run({ file: { name: 'cover-aaaa1111-2.png', data: stored } })).filename).toBe(
+      `cover-${sha8(stored)}.webp`
+    );
+  });
+
+  test('stops looking for a free name after 1000 tries', async () => {
+    const taken = [
+      `cover-${sha8(stored)}.webp`,
+      ...Array.from({ length: 1001 }, (_, i) => `cover-${sha8(stored)}-${i + 1}.webp`),
+    ];
+    await expect(run({ taken })).rejects.toThrow(/no free filename/);
   });
 
   test('leaves a temp file, a signed browser upload, a skipped role and a save with no file alone', async () => {
