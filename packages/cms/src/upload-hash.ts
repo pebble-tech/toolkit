@@ -102,7 +102,7 @@ async function freeFilename(
  *
  * The name is `<readable base of the sent name>-<sha8 of the stored bytes>.<extension Payload settled on>`, so a
  * `formatOptions` conversion to webp gives `.webp`, and Payload's `-1` clash suffix never reaches the base. Each
- * generated size is renamed from its own bytes (`cover-300x200-<sha8>.webp`). The format is the same as
+ * generated size is named from the main file's final name (`cover-<sha8>-300x200.png`), so no two documents share a size key. The format is the same as
  * `hashStaffUploadNames`, so a site that swaps one for the other keeps its names for an uncropped, unconverted upload.
  *
  * `filename` is unique, so the same stored bytes uploaded for a second document are stored as `<name>-1`, as Payload
@@ -123,17 +123,23 @@ export function hashStoredUploadNames(options: HashStaffUploadNamesOptions = {})
     const sent = readableBase(file.name);
     const dot = data.filename.lastIndexOf('.');
     const hashed = hashedStaffName(`${sent}${dot > 0 ? data.filename.slice(dot) : ''}`, file.data);
-    const next: Record<string, unknown> = {
-      ...data,
-      filename: await freeFilename(hashed, collection.slug, originalDoc, req),
-    };
+    const filename = await freeFilename(hashed, collection.slug, originalDoc, req);
+    const next: Record<string, unknown> = { ...data, filename };
+    // A size is named from the main file's final name, which is unique to the document: the same size bytes under two
+    // documents (identical uploads, or two crops with one thumbnail) must not share a key, or deleting one document
+    // deletes the other's thumbnail.
+    const stem = filename.slice(0, filename.lastIndexOf('.') > 0 ? filename.lastIndexOf('.') : undefined);
     const sizes = data.sizes as Record<string, { filename?: string | null } | undefined> | undefined;
     const buffers = req.payloadUploadSizes;
     if (sizes && buffers) {
       next.sizes = Object.fromEntries(
         Object.entries(sizes).map(([name, size]) => {
-          const bytes = buffers[name];
-          return [name, size?.filename && bytes ? { ...size, filename: hashedStaffName(size.filename, bytes) } : size];
+          if (!size?.filename || !buffers[name]) return [name, size];
+          const parts = /(?:-(\d+x\d+))?(\.[a-z0-9]{1,5})?$/i.exec(size.filename);
+          return [
+            name,
+            { ...size, filename: `${stem}-${parts?.[1] ?? readableBase(name)}${parts?.[2]?.toLowerCase() ?? ''}` },
+          ];
         })
       );
     }

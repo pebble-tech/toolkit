@@ -174,7 +174,7 @@ describe('hashStoredUploadNames', () => {
     expect((await run({ data: { filename: 'Cover-1.webp' } })).filename).toBe(`cover-${sha8(stored)}.webp`);
   });
 
-  test('renames each generated size from its own bytes', async () => {
+  test("names each generated size from the main file's final name, so a clash on the main file reaches its sizes", async () => {
     const result = await run({
       data: {
         filename: 'Cover.webp',
@@ -183,9 +183,15 @@ describe('hashStoredUploadNames', () => {
       sizes: { thumb },
     });
     expect(result.sizes).toEqual({
-      thumb: { filename: `cover-300x200-${sha8(thumb)}.webp`, width: 300 },
+      thumb: { filename: `cover-${sha8(stored)}-300x200.webp`, width: 300 },
       card: { filename: null },
     });
+    const clash = await run({
+      data: { filename: 'Cover.webp', sizes: { thumb: { filename: 'Cover-300x200.webp' } } },
+      sizes: { thumb },
+      taken: [`cover-${sha8(stored)}.webp`],
+    });
+    expect(clash.sizes).toEqual({ thumb: { filename: `cover-${sha8(stored)}-1-300x200.webp` } });
   });
 
   test('counts up like Payload when the stored bytes are already a document, but not for the document itself', async () => {

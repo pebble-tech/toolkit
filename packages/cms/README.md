@@ -372,8 +372,8 @@ the hash is for.
 
 `hashStoredUploadNames({ skipRoles })` is a `beforeChange` hook, which runs after Payload processed the file and before
 the storage plugin uploads it. It names the file `<readable base of the sent name>-<sha8 of the stored bytes>.<ext>`,
-with the extension Payload settled on (`.webp` after a `formatOptions` conversion), and renames each generated size
-from its own bytes (`cover-300x200-1a2b3c4d.png`). The format is the one above, so an upload that is not cropped or
+with the extension Payload settled on (`.webp` after a `formatOptions` conversion), and names each generated size
+from the main file's final name (`cover-1a2b3c4d-300x200.png`), so two documents never share a size key. The format is the one above, so an upload that is not cropped or
 converted keeps the name `hashStaffUploadNames` gave it. `filename` is unique, so the same stored bytes uploaded for a
 second document are stored as `<name>-1`.
 

@@ -90,7 +90,7 @@ describe.skipIf(skipped)('hashStaffUploadNames on an upload collection', { timeo
             upload: {
               mimeTypes: ['image/png', 'image/webp'],
               formatOptions: { format: 'webp' },
-              imageSizes: [{ name: 'thumb', width: 4 }],
+              imageSizes: [{ name: 'thumb', width: 2 }],
             },
             hooks: { beforeChange: [hashStoredUploadNames({ skipRoles: ['importer'] })] },
             fields: [],
@@ -194,8 +194,8 @@ describe.skipIf(skipped)('hashStaffUploadNames on an upload collection', { timeo
     expect(doc.filename).toMatch(/^cover-photo-[0-9a-f]{8}\.webp$/);
     expect(doc.filename).toBe(`cover-photo-${sha8Of(bodies.get(key)!)}.webp`);
     expect(doc.filename).not.toContain(sha8Of(sent));
-    const thumbKey = puts.find((path) => path.endsWith(`/crops/${doc.sizes!.thumb!.filename}`))!;
-    expect(doc.sizes!.thumb!.filename).toBe(`cover-photo-4x4-${sha8Of(bodies.get(thumbKey)!)}.png`);
+    expect(puts.some((path) => path.endsWith(`/crops/${doc.sizes!.thumb!.filename}`))).toBe(true);
+    expect(doc.sizes!.thumb!.filename).toBe(`${doc.filename.replace(/\.webp$/, '')}-2x2.png`);
   });
 
   test('two crops of one original are stored under two names, the same crop under one', async () => {
@@ -206,6 +206,8 @@ describe.skipIf(skipped)('hashStaffUploadNames on an upload collection', { timeo
     expect(wide.doc.filename).not.toBe(small.doc.filename);
     // The same stored bytes for a second document: `filename` is unique, so it counts up as Payload does.
     expect(again.doc.filename).toBe(small.doc.filename.replace(/\.webp$/, '-1.webp'));
+    // Their thumbnails do not share a key either, so deleting one document leaves the other's.
+    expect(again.doc.sizes!.thumb!.filename).not.toBe(small.doc.sizes!.thumb!.filename);
     const keyOf = (result: Awaited<ReturnType<typeof upload>>) =>
       result.puts.find((path) => path.endsWith(`/crops/${result.doc.filename}`))!;
     expect(wide.bodies.get(keyOf(wide))).not.toEqual(small.bodies.get(keyOf(small)));
