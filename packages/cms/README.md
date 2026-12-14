@@ -329,6 +329,44 @@ Opt out every collection where a less-trusted caller can create (a create-only A
 `prefix` such as `stamps` and overwrite an opted-out collection's object too. Keep a collection listed only when its
 creators can already edit media.
 
+## Staff upload names
+
+`hashStaffUploadNames({ skipRoles })` returns a `beforeOperation` hook for an upload collection. A new file's stored
+name becomes `<readable base>-<first 8 hex of the sha256 of its bytes>.<ext>`, so `Summer Cover.PNG` is stored as
+`summer-cover-1a2b3c4d.png`. Without it, deleting `cover.webp` and uploading a different `cover.png` reuses the key
+`cover.webp`, and browsers and the CDN keep showing the old picture at that URL.
+
+```ts
+import { hashStaffUploadNames } from '@pebbletech/cms';
+
+export const Photos: CollectionConfig = {
+  slug: 'photos',
+  hooks: { beforeOperation: [hashStaffUploadNames({ skipRoles: ['importer'] })] },
+  upload: {},
+  fields: [],
+};
+
+// The files must go through the CMS for the hook to see them, so the collection opts out of signed browser uploads.
+createCmsConfig({ collections: [Photos], storageCollections: [{ slug: 'photos', clientUploads: false }] });
+```
+
+The readable base is the name without its extension, accents stripped, lowercased, other characters turned into `-`,
+at most 60 characters, and `photo` when nothing is left. The extension is kept only when it is `.` and 1 to 5 lowercase
+letters or digits, so the name never carries a path. Only a new file is renamed: a save with no file, a temp file (no
+bytes in memory) and an upload by a role in `skipRoles` keep their name. Payload then applies its own extension
+conversion and `-1` clash rule after the hook. `readableBase` and `hashedStaffName` are exported for tests and scripts.
+
+The hook runs only for a file that goes through the CMS. A collection in `storageCollections` gets signed browser
+uploads by default: the browser PUTs the file straight to R2 and the hook never sees it, so its name is not hashed. List
+a collection that uses this hook as `{ slug: 'photos', clientUploads: false }` (see Media), as above.
+
+Do not add the hook to a collection whose importer already names files `<slug>-<sha8>` unless the importer's role is in
+`skipRoles`: a second hash would change every key it set.
+
+A site that carries its own copy (bfa-web's `Photos.ts` has `readableBase`, `hashedStaffName` and `hashStaffUpload`)
+deletes it and imports `hashStaffUploadNames`. The format is the same, so a new upload gets the same stored key as
+before and no migration is needed.
+
 ## Testing
 
 `@pebbletech/cms/testing` is for a site's `apps/cms` tests. It imports no Payload, no Next and no site config.
