@@ -124,6 +124,7 @@ describe('hashStoredUploadNames', () => {
       taken?: string[];
       imageSizes?: { name: string }[];
       own?: string;
+      ownFilename?: string;
     } = {},
     skipRoles: string[] = ['importer']
   ) => {
@@ -138,7 +139,7 @@ describe('hashStoredUploadNames', () => {
       collection: { slug: 'pictures', upload: { imageSizes: over.imageSizes ?? [] } },
       data,
       operation: over.operation ?? 'create',
-      originalDoc: over.own ? { id: over.own } : undefined,
+      originalDoc: over.own ? { id: over.own, filename: over.ownFilename } : undefined,
       req: {
         ...req,
         payload: {
@@ -216,8 +217,9 @@ describe('hashStoredUploadNames', () => {
     expect((await run({ operation: 'update', own: 'doc-1' })).filename).toBe(name);
   });
 
-  test('refuses an image size named in digits only, and two sizes whose names reduce to one', async () => {
-    await expect(run({ imageSizes: [{ name: '2' }] })).rejects.toThrow(/digits only/);
+  test('refuses an image size that starts with digits, and two sizes whose names reduce to one', async () => {
+    await expect(run({ imageSizes: [{ name: '2' }] })).rejects.toThrow(/starts with digits/);
+    await expect(run({ imageSizes: [{ name: '1-thumb' }] })).rejects.toThrow(/starts with digits/);
     await expect(run({ imageSizes: [{ name: 'card_sm' }, { name: 'card-sm' }] })).rejects.toThrow(/both reduce/);
     expect((await run({ imageSizes: [{ name: 'card' }, { name: 'thumb' }] })).filename).toBe(
       `cover-${sha8(stored)}.webp`
@@ -225,10 +227,17 @@ describe('hashStoredUploadNames', () => {
   });
 
   test('a re-crop of a stored file keeps one hash in the name instead of stacking them', async () => {
-    const recrop = { name: 'cover-aaaa1111.png', data: stored };
-    expect((await run({ file: recrop })).filename).toBe(`cover-${sha8(stored)}.webp`);
-    expect((await run({ file: { name: 'cover-aaaa1111-2.png', data: stored } })).filename).toBe(
-      `cover-${sha8(stored)}.webp`
+    const recrop = (name: string) =>
+      run({ operation: 'update', own: 'doc-1', ownFilename: name, file: { name, data: stored } });
+    expect((await recrop('cover-aaaa1111.png')).filename).toBe(`cover-${sha8(stored)}.webp`);
+    expect((await recrop('cover-aaaa1111-2.png')).filename).toBe(`cover-${sha8(stored)}.webp`);
+    const long = `${'a'.repeat(56)}-aaaa1111.png`;
+    expect((await recrop(long)).filename).toBe(`${'a'.repeat(56)}-${sha8(stored)}.webp`);
+  });
+
+  test('a new upload whose name ends like a hash keeps it', async () => {
+    expect((await run({ file: { name: 'img-12345678.jpg', data: stored } })).filename).toBe(
+      `img-12345678-${sha8(stored)}.webp`
     );
   });
 

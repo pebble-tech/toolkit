@@ -92,17 +92,17 @@ async function freeFilename(
   }
 }
 
-// A size key is `<main stem>-<readableBase(size name)>`. A base of digits only equals the `-<n>` clash suffix of a second
-// document's main file, and two names with one base (`card_sm`, `card-sm`) would share a key, so both are refused.
+// A size key is `<main stem>-<readableBase(size name)>`. A base that starts with digits equals the `-<n>` clash suffix of a second
+// document's main file (or its size key), and two names with one base (`card_sm`, `card-sm`) would share a key, so both are refused.
 function assertDistinctSizeNames(upload: unknown): void {
   const sizes =
     (typeof upload === 'object' && upload ? (upload as { imageSizes?: { name: string }[] }).imageSizes : []) ?? [];
   const seen = new Map<string, string>();
   for (const { name } of sizes) {
     const base = readableBase(name);
-    if (/^\d+$/.test(base)) {
+    if (/^\d+(-|$)/.test(base)) {
       throw new Error(
-        `hashStoredUploadNames: image size "${name}" reduces to digits only; rename it (such as "size-${name}")`
+        `hashStoredUploadNames: image size "${name}" starts with digits; rename it (such as "size-${name}")`
       );
     }
     const other = seen.get(base);
@@ -130,7 +130,7 @@ function assertDistinctSizeNames(upload: unknown): void {
  * `hashStaffUploadNames`, so a site that swaps one for the other keeps its names for an uncropped, unconverted upload.
  *
  * A hash Payload's re-crop hands back inside the sent name (`cover-1a2b3c4d.png`) is dropped before the new one is added.
- * An image size whose name reduces to digits only, or two sizes whose names reduce to one, throw on the first upload.
+ * An image size whose name starts with digits, or two sizes whose names reduce to one, throw on the first upload.
  * `filename` is unique, so the same stored bytes uploaded for a second document are stored as `<name>-1`, as Payload
  * does for a clash.
  *
@@ -147,8 +147,11 @@ export function hashStoredUploadNames(options: HashStaffUploadNamesOptions = {})
     if (!file?.data?.length || file.clientUploadContext || hasRole(req.user, ...skipRoles)) return data;
     if (typeof data.filename !== 'string') return data;
     assertDistinctSizeNames(collection.upload);
-    // A re-crop with no new file refetches the stored `cover-<sha8>.png`: drop the hash it carries, or the name grows.
-    const sent = readableBase(file.name).replace(/-[0-9a-f]{8}(-\d+)?$/, '') || 'photo';
+    // A re-crop with no new file refetches the stored `cover-<sha8>.png` (the name is the stored document's own): drop the
+    // hash it carries, or the name grows. A new upload keeps whatever its name ends in.
+    const refetch =
+      operation === 'update' && (originalDoc as { filename?: unknown } | undefined)?.filename === file.name;
+    const sent = readableBase(refetch ? file.name.replace(/-[0-9a-f]{8}(-\d+)?(?=\.[^.]*$|$)/i, '') : file.name);
     const dot = data.filename.lastIndexOf('.');
     const hashed = hashedStaffName(`${sent}${dot > 0 ? data.filename.slice(dot) : ''}`, file.data);
     const filename = await freeFilename(hashed, collection.slug, originalDoc, req);
