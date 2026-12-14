@@ -392,22 +392,33 @@ describe.skipIf(skipped)('video in the media collection, uploaded through the CM
   // The signed path end to end: Payload signs a PUT for the declared type and size, the browser PUTs to R2 (here the
   // test does, into the fake), then creates the document by naming the uploaded object. Payload reads the object back
   // from R2 and checks its real bytes.
-  const signedUpload = async (body: Buffer, mimeType: string, filename: string) => {
-    const signed = await handleEndpoints({
+  const sign = async (filename: string, body: Buffer, mimeType: string, extra: Record<string, unknown> = {}) => {
+    const response = await handleEndpoints({
       config: on.config,
       request: new Request('http://localhost:3000/api/storage-s3-generate-signed-url', {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: on.auth },
-        body: JSON.stringify({ collectionSlug: 'media', filename, mimeType, filesize: body.length }),
+        body: JSON.stringify({ collectionSlug: 'media', filename, mimeType, filesize: body.length, ...extra }),
       }),
     });
-    expect(signed.status).toBe(200);
-    const { url, clientUploadContext } = (await signed.json()) as { url: string; clientUploadContext: unknown };
-    const key = new URL(url).pathname;
+    const text = await response.text();
+    return { status: response.status, text, json: JSON.parse(text || 'null') };
+  };
+  // The browser's PUT to the signed URL (into the fake), then the document create that names the uploaded object.
+  const createSigned = async (
+    signed: { url: string; clientUploadContext: unknown; filename: string },
+    body: Buffer,
+    mimeType: string,
+    filename = signed.filename
+  ) => {
+    const key = new URL(signed.url).pathname;
     kept.set(key, body);
     keptTypes.set(key, mimeType);
     const form = new FormData();
-    form.append('file', JSON.stringify({ filename, mimeType, size: body.length, clientUploadContext }));
+    form.append(
+      'file',
+      JSON.stringify({ filename, mimeType, size: body.length, clientUploadContext: signed.clientUploadContext })
+    );
     form.append('_payload', JSON.stringify({ alt: 'x', filename, mimeType, filesize: body.length }));
     const r2 = fakeR2();
     try {
@@ -423,6 +434,11 @@ describe.skipIf(skipped)('video in the media collection, uploaded through the CM
     } finally {
       r2.restore();
     }
+  };
+  const signedUpload = async (body: Buffer, mimeType: string, filename: string) => {
+    const signed = await sign(filename, body, mimeType);
+    expect(signed.status).toBe(200);
+    return createSigned(signed.json, body, mimeType);
   };
 
   test('a real MP4 signed, PUT and created is stored as a video', async () => {
@@ -455,6 +471,85 @@ describe.skipIf(skipped)('video in the media collection, uploaded through the CM
     expect(created.text).toContain('is not allowed');
     expect(created.status).toBe(400);
     expect(kept.has(created.key)).toBe(true);
+  });
+
+  // The key of a signed upload is Payload's, not this package's: `<uuid>/<filename>`, a fresh uuid for each sign. These
+  // tests pin that for media, so a Payload upgrade that changes the shape or reuses a key fails here.
+  describe('the key of a signed media upload', () => {
+    const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+    const keyOf = (name: string) => new RegExp(`^/?${UUID}/${name.replace('.', '\\.')}$`);
+    const removeDoc = async (id: number) => {
+      const r2 = fakeR2();
+      try {
+        await on.payload.delete({ collection: 'media', id });
+      } finally {
+        r2.restore();
+      }
+    };
+
+    test('is <uuid v4>/<filename>, and the public URL carries it', async () => {
+      const created = await signedUpload(PNG, 'image/png', 'shape.png');
+      expect(created.status).toBe(201);
+      expect(created.key).toMatch(keyOf('shape.png'));
+      const { doc } = JSON.parse(created.text);
+      expect(doc.filename).toBe('shape.png');
+      expect(doc.url).toBe(`https://media.example${created.key}`);
+    });
+
+    test('differs for every sign of the same name, with the first document live and after it is deleted', async () => {
+      const first = await signedUpload(PNG, 'image/png', 'cover.png');
+      expect(first.status).toBe(201);
+      expect(first.key).toMatch(keyOf('cover.png'));
+      const bytes = Buffer.from(kept.get(first.key)!);
+
+      // A live document of the same name: Payload's clash rule renames the second to cover-1.png, under a new uuid.
+      const second = await signedUpload(paddedPng(200), 'image/png', 'cover.png');
+      expect(second.status).toBe(201);
+      expect(second.key).toMatch(keyOf('cover-1.png'));
+      expect(second.key).not.toBe(first.key);
+      expect(kept.get(first.key)).toEqual(bytes);
+
+      // Once the first is deleted its object goes, and the same name signs a different key, not the old one.
+      await removeDoc(JSON.parse(first.text).doc.id);
+      expect(kept.has(first.key)).toBe(false);
+      const again = await signedUpload(PNG, 'image/png', 'cover.png');
+      expect(again.status).toBe(201);
+      expect(again.key).toMatch(keyOf('cover.png'));
+      expect(again.key).not.toBe(first.key);
+      expect(kept.has(second.key)).toBe(true);
+
+      // Deleting a document deletes the object at its signed key, and only that one.
+      await removeDoc(JSON.parse(again.text).doc.id);
+      expect(kept.has(again.key)).toBe(false);
+      expect(kept.has(second.key)).toBe(true);
+    });
+
+    test('cannot be steered by a client docPrefix or a path in the filename', async () => {
+      for (const docPrefix of ['other', '../..', '/']) {
+        const refused = await sign('steer.png', PNG, 'image/png', { docPrefix });
+        expect(refused.status).toBe(400);
+        expect(refused.text).toContain('docPrefix');
+      }
+      // A path in the filename is not a folder choice: the key is still one uuid folder and the base name.
+      const signed = await sign('other/steer.png', PNG, 'image/png');
+      expect(signed.status).toBe(200);
+      expect(new URL(signed.json.url).pathname).toMatch(keyOf('steer.png'));
+    });
+
+    test('is tied to the filename the sign response returned: a raw name after a clash is refused', async () => {
+      const first = await signedUpload(PNG, 'image/png', 'clash.png');
+      expect(first.status).toBe(201);
+      const signed = await sign('clash.png', PNG, 'image/png');
+      expect(signed.status).toBe(200);
+      // Payload answers the clashing name with the one it signed for, and the create must use that one.
+      expect(signed.json.filename).toBe('clash-1.png');
+      const raw = await createSigned(signed.json, PNG, 'image/png', 'clash.png');
+      expect(raw.status).toBe(400);
+      expect(raw.text).toContain('Client upload reference does not match this request');
+      const named = await createSigned(signed.json, PNG, 'image/png');
+      expect(named.status).toBe(201);
+      expect(named.key).toMatch(keyOf('clash-1.png'));
+    });
   });
 });
 
