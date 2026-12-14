@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { CollectionBeforeOperationHook } from 'payload';
+import type { CollectionBeforeChangeHook, CollectionBeforeOperationHook } from 'payload';
 import { describe, expect, test } from 'vitest';
 
-import { hashStaffUploadNames, hashedStaffName, readableBase } from './index.js';
+import { hashStaffUploadNames, hashStoredUploadNames, hashedStaffName, readableBase } from './index.js';
 
 const sha8 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex').slice(0, 8);
 
@@ -105,5 +105,110 @@ describe('hashStaffUploadNames', () => {
       req: { file: { name: 'a.png', data: bytes } },
     } as unknown as Args);
     expect(result).toBe(args);
+  });
+});
+
+describe('hashStoredUploadNames', () => {
+  // What Payload hands a `beforeChange` hook after `generateFileData`: `data.filename` is its own name for the file, and
+  // `req.file.data` holds the bytes it will store (cropped, resized or converted), not the bytes the browser sent.
+  type Args = Parameters<CollectionBeforeChangeHook>[0];
+  const stored = Buffer.from('cropped bytes');
+  const thumb = Buffer.from('thumb bytes');
+  const run = async (
+    over: {
+      operation?: string;
+      file?: Record<string, unknown>;
+      data?: Record<string, unknown>;
+      role?: string;
+      sizes?: Record<string, Buffer>;
+      taken?: string[];
+      own?: string;
+    } = {},
+    skipRoles: string[] = ['importer']
+  ) => {
+    const req = {
+      file: 'file' in over ? over.file : { name: 'Cover.PNG', data: stored },
+      user: { role: over.role ?? 'editor' },
+      payloadUploadSizes: over.sizes,
+    };
+    const data = over.data ?? { filename: 'Cover.webp' };
+    const taken = over.taken ?? [];
+    return (await hashStoredUploadNames({ skipRoles })({
+      collection: { slug: 'pictures' },
+      data,
+      operation: over.operation ?? 'create',
+      originalDoc: over.own ? { id: over.own } : undefined,
+      req: {
+        ...req,
+        payload: {
+          find: ({ where }: { where: { filename: { equals: string } } }) =>
+            Promise.resolve({ totalDocs: taken.includes(where.filename.equals) ? 1 : 0 }),
+        },
+      },
+    } as unknown as Args)) as Record<string, unknown>;
+  };
+
+  test('names the file from the stored bytes and keeps the extension Payload settled on', async () => {
+    expect((await run()).filename).toBe(`cover-${sha8(stored)}.webp`);
+    expect((await run({ operation: 'update' })).filename).toBe(`cover-${sha8(stored)}.webp`);
+  });
+
+  test('two crops of one original get two names, the same stored bytes get one', async () => {
+    const cropA = (await run({ file: { name: 'Cover.PNG', data: Buffer.from('crop a') } })).filename;
+    const cropB = (await run({ file: { name: 'Cover.PNG', data: Buffer.from('crop b') } })).filename;
+    const cropAgain = (await run({ file: { name: 'Cover.PNG', data: Buffer.from('crop a') } })).filename;
+    expect(cropA).not.toBe(cropB);
+    expect(cropAgain).toBe(cropA);
+  });
+
+  test('the sent hook gives two crops of one original the same name, which is what this hook is for', async () => {
+    const sent = Buffer.from('the original');
+    const once = { name: 'Cover.PNG', data: sent };
+    hashStaffUploadNames()({ args: {}, operation: 'create', req: { file: once } } as never);
+    const twice = { name: 'Cover.PNG', data: sent };
+    hashStaffUploadNames()({ args: {}, operation: 'create', req: { file: twice } } as never);
+    expect(once.name).toBe(twice.name);
+  });
+
+  test("Payload's -1 clash suffix does not reach the base", async () => {
+    expect((await run({ data: { filename: 'Cover-1.webp' } })).filename).toBe(`cover-${sha8(stored)}.webp`);
+  });
+
+  test('renames each generated size from its own bytes', async () => {
+    const result = await run({
+      data: {
+        filename: 'Cover.webp',
+        sizes: { thumb: { filename: 'Cover-300x200.webp', width: 300 }, card: { filename: null } },
+      },
+      sizes: { thumb },
+    });
+    expect(result.sizes).toEqual({
+      thumb: { filename: `cover-300x200-${sha8(thumb)}.webp`, width: 300 },
+      card: { filename: null },
+    });
+  });
+
+  test('counts up like Payload when the stored bytes are already a document, but not for the document itself', async () => {
+    const name = `cover-${sha8(stored)}.webp`;
+    expect((await run({ taken: [name] })).filename).toBe(`cover-${sha8(stored)}-1.webp`);
+    expect((await run({ taken: [name, `cover-${sha8(stored)}-1.webp`] })).filename).toBe(
+      `cover-${sha8(stored)}-2.webp`
+    );
+    expect((await run({ operation: 'update', own: 'doc-1' })).filename).toBe(name);
+  });
+
+  test('leaves a temp file, a signed browser upload, a skipped role and a save with no file alone', async () => {
+    expect((await run({ file: { name: 'Cover.PNG', data: Buffer.alloc(0) } })).filename).toBe('Cover.webp');
+    expect((await run({ file: { name: 'Cover.PNG', data: stored, clientUploadContext: {} } })).filename).toBe(
+      'Cover.webp'
+    );
+    expect((await run({ role: 'importer' })).filename).toBe('Cover.webp');
+    expect((await run({ file: undefined })).filename).toBe('Cover.webp');
+    expect((await run({ data: { title: 'no file' } })).filename).toBeUndefined();
+  });
+
+  test('renames every role when no role is skipped, and ignores other operations', async () => {
+    expect((await run({ role: 'importer' }, [])).filename).toBe(`cover-${sha8(stored)}.webp`);
+    expect((await run({ operation: 'read' })).filename).toBe('Cover.webp');
   });
 });
