@@ -48,9 +48,10 @@ export interface HashStaffUploadNamesOptions {
  * still a new name, nothing overwritten.
  *
  * Only a new file is renamed (a create or update that carries a file with its bytes in memory). A save with no file,
- * a temp file (no bytes in memory) and an upload by a role in `skipRoles` keep their name. Do not add the hook to a
- * collection whose importer already names files `<slug>-<sha8>` unless the importer's role is in `skipRoles`, or every
- * key it set would change.
+ * a temp file (no bytes in memory) and an upload by a role in `skipRoles` keep their name. The hook only sees a file
+ * that goes through the CMS: a storage collection must be `clientUploads: false`, or the browser's signed upload skips
+ * it. Do not add the hook to a collection whose importer already names files `<slug>-<sha8>` unless the importer's
+ * role is in `skipRoles`, or every key it set would change.
  */
 export function hashStaffUploadNames(options: HashStaffUploadNamesOptions = {}): CollectionBeforeOperationHook {
   const skipRoles = options.skipRoles ?? [];
