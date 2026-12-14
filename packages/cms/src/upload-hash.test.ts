@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import type { CollectionBeforeOperationHook } from 'payload';
 import { describe, expect, test } from 'vitest';
 
@@ -21,6 +22,12 @@ describe('readableBase', () => {
   ])('%s -> %s', (name, base) => {
     expect(readableBase(name)).toBe(base);
   });
+});
+
+test('the source holds the combining-mark range as escapes, with no raw non-ASCII character', () => {
+  const source = readFileSync(new URL('./upload-hash.ts', import.meta.url), 'utf8');
+  expect(source).toContain(String.raw`/[\u0300-\u036f]/g`);
+  expect(/[^\x00-\x7f]/.test(source)).toBe(false);
 });
 
 describe('hashedStaffName', () => {
