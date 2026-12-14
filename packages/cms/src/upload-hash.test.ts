@@ -189,12 +189,18 @@ describe('hashStoredUploadNames', () => {
     const same = await run({
       data: {
         filename: 'Cover.webp',
-        sizes: { thumb: { filename: 'Cover-300x200.webp' }, square: { filename: 'Cover-300x200.webp' } },
+        sizes: {
+          thumb: { filename: 'Cover-300x200.webp' },
+          square: { filename: 'Cover-300x200.webp' },
+          Thumb: { filename: 'Cover-300x200.webp' },
+          a_b: { filename: 'Cover-300x200.webp' },
+          'a-b': { filename: 'Cover-300x200.webp' },
+        },
       },
-      sizes: { thumb, square: thumb },
+      sizes: { thumb, square: thumb, Thumb: thumb, a_b: thumb, 'a-b': thumb },
     });
     const names = Object.values(same.sizes as Record<string, { filename: string }>).map((size) => size.filename);
-    expect(new Set(names).size).toBe(2);
+    expect(new Set(names).size).toBe(5);
     const clash = await run({
       data: { filename: 'Cover.webp', sizes: { thumb: { filename: 'Cover-300x200.webp' } } },
       sizes: { thumb },

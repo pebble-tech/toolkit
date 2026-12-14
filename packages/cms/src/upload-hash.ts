@@ -132,11 +132,16 @@ export function hashStoredUploadNames(options: HashStaffUploadNamesOptions = {})
     const sizes = data.sizes as Record<string, { filename?: string | null } | undefined> | undefined;
     const buffers = req.payloadUploadSizes;
     if (sizes && buffers) {
+      // Two size names can normalize to one (`Thumb`, `thumb`, `a_b`, `a-b`): count up, so no two sizes share a key.
+      const used = new Set<string>([filename]);
       next.sizes = Object.fromEntries(
         Object.entries(sizes).map(([name, size]) => {
           if (!size?.filename || !buffers[name]) return [name, size];
           const ext = /(\.[a-z0-9]{1,5})$/i.exec(size.filename)?.[1]?.toLowerCase() ?? '';
-          return [name, { ...size, filename: `${stem}-${readableBase(name)}${ext}` }];
+          let sized = `${stem}-${readableBase(name)}${ext}`;
+          for (let n = 1; used.has(sized); n++) sized = `${stem}-${readableBase(name)}-${n}${ext}`;
+          used.add(sized);
+          return [name, { ...size, filename: sized }];
         })
       );
     }
