@@ -67,13 +67,9 @@
     "yaml": "2.9.1"
   },
   "peerDependencies": {
-    "@tanstack/react-start": "^1.169.3",
     "@vercel/functions": "^3.11.4"
   },
   "peerDependenciesMeta": {
-    "@tanstack/react-start": {
-      "optional": true
-    },
     "@vercel/functions": {
       "optional": true
     }

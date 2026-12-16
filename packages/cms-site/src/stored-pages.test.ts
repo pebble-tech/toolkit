@@ -7,7 +7,6 @@ import { markIsrFunctions, withStoredPages } from './nitro.js';
 import {
   defineStoredPages,
   directsNoindex,
-  saysNoindex,
   isIndexable,
   isIndexableDeployment,
   storedPageHeaders,
@@ -106,27 +105,14 @@ describe('who may be indexed', () => {
   });
 });
 
-describe('saysNoindex', () => {
-  test.each([
-    ['<meta name="robots" content="noindex, nofollow">', true],
-    ["<meta content='NOINDEX' name = 'googlebot' />", true],
-    ['<meta name=robots content=none>', true],
-    ['<meta name="robots" content="index, max-image-preview:none">', false],
-    ['<meta name="robots" content="all">', false],
-    ['<meta name="description" content="name=robots, noindex">', false],
-    ['<p>noindex</p>', false],
-  ])('%s: %s', (html, says) => {
-    expect(saysNoindex(`<html><head><meta charset="utf-8">${html}</head></html>`)).toBe(says);
-  });
-
-  test.each([
-    ['noindex, nofollow', true],
-    ['googlebot: noindex', true],
-    ['max-image-preview:none', false],
-    ['', false],
-  ])('the header %j: %s', (header, says) => {
-    expect(directsNoindex(header)).toBe(says);
-  });
+test.each([
+  ['noindex, nofollow', true],
+  ['googlebot: noindex', true],
+  ['none', true],
+  ['index, max-image-preview:none', false],
+  ['', false],
+])('the robots directives %j say noindex: %s', (directives, says) => {
+  expect(directsNoindex(directives)).toBe(says);
 });
 
 describe('storedPageHeaders', () => {
@@ -134,7 +120,9 @@ describe('storedPageHeaders', () => {
   const NEVER = { 'Cache-Control': 'private, no-store' };
 
   test('tags a complete page, and a 404 the CMS answered for', () => {
-    expect(storedPageHeaders([ok(), ok({ degraded: false }), ok([1])], ['site', 'a'])).toEqual({
+    expect(
+      storedPageHeaders([ok(), ok({ degraded: false }), ok({ cards: [1], degraded: false })], ['site', 'a'])
+    ).toEqual({
       'Vercel-Cache-Tag': 'site,a',
     });
     expect(storedPageHeaders([ok({ degraded: false }), { status: 'notFound' }], ['site'])).toEqual({
@@ -153,6 +141,10 @@ describe('storedPageHeaders', () => {
   test.each<[string, Parameters<typeof storedPageHeaders>]>([
     ['a route that is missing something', [[ok({ degraded: true }), ok({ degraded: false })], ['site']]],
     ['a 404 under a route that is missing something', [[ok({ degraded: true }), { status: 'notFound' }], ['site']]],
+    ['a page that does not say, under a layout that does', [[ok({ degraded: false }), ok({ title: 'x' })], ['site']]],
+    ['a layout that does not say, over a page that does', [[ok({ locale: 'en' }), ok({ degraded: false })], ['site']]],
+    ['a list, which cannot say', [[ok({ degraded: false }), ok([1])], ['site']]],
+    ['a loader that answers null', [[ok({ degraded: false }), ok(null)], ['site']]],
     ['loaders that do not say whether anything is missing', [[ok(), ok({ title: 'x' })], ['site']]],
     ['a route that failed', [[ok({ degraded: false }), { status: 'error' }], ['site']]],
     ['a route that did not finish', [[ok({ degraded: false }), { status: 'pending' }], ['site']]],

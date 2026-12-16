@@ -26,7 +26,8 @@ const stored = defineStoredPages({
   pages: ['/', '/posts/:slug', '/notes/:slug/', '/sitemap.xml'],
 });
 
-const cms = { down: false, footerDown: false, posts: [] as { slug: string; title: string; published: boolean }[] };
+type Post = { slug: string; title: string; published: boolean; noindex?: boolean; secret?: boolean };
+const cms = { down: false, footerDown: false, posts: [] as Post[] };
 let built: { out: string; remove: () => void };
 let site: VercelStandIn;
 
@@ -103,7 +104,6 @@ describe('a site with stored pages', () => {
 
   test.each([
     ['says noindex in a header', 'hidden'],
-    ['says noindex in its HTML', 'quiet'],
     ['breaks off', 'broken'],
   ])('a listed page that %s is not stored', async (_what, slug) => {
     cms.posts.push({ slug, title: 'Not for the list', published: true });
@@ -172,29 +172,89 @@ describe('a site with stored pages', () => {
     expect(await site.ask(stored.host, path)).toMatchObject({ status, cache: 'MISS' });
   });
 
-  test("a link click's data is kept on the CDN once it is complete, and a page's own headers stay the page's", async () => {
-    const server = join(built.out, 'functions/__server.func');
-    const code = readdirSync(server, { recursive: true, encoding: 'utf8' })
-      .filter((file) => file.endsWith('.mjs'))
-      .map((file) => readFileSync(join(server, file), 'utf8'))
-      .join('\n');
-    const ids = new Set([...code.matchAll(/"([0-9a-f]{64})"/g)].map(([, id]) => id!));
-    // The three reads of the site: the home page's is cached, a post's does not ask to be, and neither does a draft's.
-    const click = async () => {
-      const kept: (string | null)[] = [];
-      for (const id of ids) {
-        const reply = await site.ask(stored.host, `/_serverFn/${id}`, {
-          headers: { 'x-tsr-serverFn': 'true', 'sec-fetch-site': 'same-origin' },
-        });
-        kept.push(reply.headers.get('vercel-cdn-cache-control'), reply.headers.get('vercel-cache-tag'));
-      }
-      return kept.filter((value) => value !== null);
+  describe("a link click's data", () => {
+    // The server functions of the built site by name, as its own manifest has them.
+    const functions = () => {
+      const server = join(built.out, 'functions/__server.func');
+      const code = readdirSync(server, { recursive: true, encoding: 'utf8' })
+        .filter((file) => file.endsWith('.mjs'))
+        .map((file) => readFileSync(join(server, file), 'utf8'))
+        .join('\n');
+      const metas = code.matchAll(/id: "([0-9a-f]{64})",\s*name: "(\w+)"/g);
+      return Object.fromEntries([...metas].map(([, id, name]) => [name!, id!]));
     };
-    expect([ids.size, await click()]).toEqual([3, ['public, s-maxage=86400, stale-while-revalidate=86400', 'site']]);
-    cms.footerDown = true;
-    expect(await click()).toEqual([]);
-    cms.footerDown = false;
-    expect((await site.ask(stored.host, '/')).headers.get('vercel-cdn-cache-control')).toBeNull();
+    // As the browser asks; `data` in the framework's own serialisation.
+    const click = async (name: string, data?: string) => {
+      const payload = { t: { t: 10, i: 0, p: { k: ['data'], v: [{ t: 1, s: data }] }, o: 0 }, f: 127, m: [] };
+      const query = data === undefined ? '' : `?payload=${encodeURIComponent(JSON.stringify(payload))}`;
+      const reply = await site.ask(stored.host, `/_serverFn/${functions()[name]}${query}`, {
+        headers: { 'x-tsr-serverFn': 'true', 'sec-fetch-site': 'same-origin' },
+      });
+      const header = (key: string) => reply.headers.get(key);
+      const kept = [header('vercel-cdn-cache-control'), header('vercel-cache-tag'), header('cdn-cache-control')];
+      return { status: reply.status, body: reply.body, control: header('cache-control'), kept };
+    };
+    const ON_CDN = 'public, s-maxage=86400, stale-while-revalidate=86400';
+    const NOT_KEPT = [null, null, null];
+
+    test('is kept on the CDN once it is complete, under the tags a header can hold', async () => {
+      expect(await click('fetchHome')).toMatchObject({ status: 200, kept: [ON_CDN, 'site', null] });
+      cms.footerDown = true;
+      expect(await click('fetchHome')).toMatchObject({ status: 200, kept: NOT_KEPT });
+    });
+
+    test('is the count of the function that was asked, not of one it reads', async () => {
+      expect(await click('fetchOuter')).toMatchObject({ status: 200, kept: [ON_CDN, 'outer', null] });
+    });
+
+    test('is never kept for a draft, though it reads a public part that asks to be', async () => {
+      const url = new URL(buildPreviewUrl({ siteUrl: stored.origin, path: '/posts/secret', secret: SECRET }));
+      const draft = await click('fetchDraft', `${url.pathname}${url.search}`);
+      expect(draft).toMatchObject({ status: 200, kept: NOT_KEPT });
+      expect(draft.body).toContain('Secret draft');
+    });
+
+    test('is never kept for an incomplete answer that reads a complete one', async () => {
+      const incomplete = await click('fetchIncomplete');
+      expect(incomplete).toMatchObject({ status: 200, kept: NOT_KEPT });
+      expect(incomplete.body).toContain('incomplete');
+    });
+
+    test.each(['fetchNeverFirst', 'fetchNeverLast'])(
+      'is never kept once a read inside says never, whichever came first: %s',
+      async (name) => {
+        const reply = await click(name);
+        expect(reply).toMatchObject({ status: 200, control: 'private, no-store', kept: NOT_KEPT });
+        expect(reply.body).toContain('secret');
+      }
+    );
+
+    test("leaves a page's own headers alone", async () => {
+      expect((await site.ask(stored.host, '/')).headers.get('vercel-cdn-cache-control')).toBeNull();
+    });
+  });
+
+  test('a page one of whose reads says never is not stored, whatever its headers say', async () => {
+    cms.posts.push({ slug: 'members', title: 'For members', published: true, secret: true });
+    for (let i = 0; i < 2; i++)
+      expect(await site.ask(stored.host, '/posts/members')).toMatchObject({ status: 503, cache: 'MISS' });
+  });
+
+  test('a page edited to say noindex itself replaces its old copy, and the host stays indexable', async () => {
+    await site.ask(stored.host, '/posts/first');
+    Object.assign(cms.posts[0]!, { title: 'New title', noindex: true });
+    await purge('doc:posts:first');
+    expect((await site.ask(stored.host, '/posts/first')).cache).toBe('STALE');
+    const page = await site.ask(stored.host, '/posts/first');
+    expect([page.status, page.cache, robots(page)]).toEqual([200, 'HIT', null]);
+    expect(page.body).toContain('New title');
+    expect(page.body).toMatch(/<meta name="robots" content="noindex"/);
+    expect(page.body).not.toContain('First post');
+    // And back again.
+    cms.posts[0]!.noindex = false;
+    await purge('doc:posts:first');
+    await site.ask(stored.host, '/posts/first');
+    expect((await site.ask(stored.host, '/posts/first')).body).not.toContain('<meta name="robots"');
   });
 
   test('a redirect that asks not to be kept is not stored', async () => {

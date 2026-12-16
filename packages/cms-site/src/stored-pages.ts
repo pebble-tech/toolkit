@@ -108,16 +108,6 @@ export function directsNoindex(directives: string): boolean {
   return directives.split(',').some((directive) => /^((?!max-)[\w-]+:\s*)?(noindex|none)$/i.test(directive.trim()));
 }
 
-/** Whether a page of HTML tells search engines not to index it. */
-export function saysNoindex(html: string): boolean {
-  const content = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
-  return (html.match(/<meta\b(?:"[^"]*"|'[^']*'|[^"'>])*>/gi) ?? []).some((tag) => {
-    const value = content.exec(tag);
-    const named = /\bname\s*=\s*["']?(robots|googlebot)["'\s/>]/i.test(tag.replace(content, ' '));
-    return named && directsNoindex(value?.[1] ?? value?.[2] ?? value?.[3] ?? '');
-  });
-}
-
 /**
  * The headers of a stored page: `headers: ({ matches }) => storedPageHeaders(matches, tags)`. Give them to the root route
  * with the tags of everything each page shows, and to a page's own route with its own tags added: the last route that
@@ -125,9 +115,10 @@ export function saysNoindex(html: string): boolean {
  * stored; a stored page without it is answered 503. So it is set only when:
  *
  * - every route succeeded, or the page was not found (a 404 the CMS answered for);
- * - the loaders say nothing is missing. A loader that goes on without something it could not read returns `degraded:
- *   true`; one that has everything returns `degraded: false`. When routes loaded data and none says either, the page is
- *   not stored: nobody has thought about it;
+ * - every loader that returned something says nothing is missing. One that goes on without something it could not read
+ *   returns `degraded: true`, one that has everything `degraded: false`. One that says neither keeps the page from being
+ *   stored, whatever the others say: nobody has thought about it. A list goes into an object that can say it. A loader
+ *   that returns nothing, such as a layout that only checks the language, has nothing to say;
  * - there is a tag, so a publish can refresh it.
  */
 export function storedPageHeaders(
@@ -139,9 +130,9 @@ export function storedPageHeaders(
   const end = matches.find((match) => match.status !== 'success' || isNotFound(match.error));
   const found = end === undefined;
   const missing = !found && (end.status === 'notFound' || isNotFound(end.error));
-  const data = matches.map((match) => match.loaderData).filter((loaded) => loaded !== undefined);
-  const said = data.map((loaded) => (loaded as { degraded?: unknown } | null)?.degraded);
-  const complete = !said.includes(true) && (data.length === 0 || said.includes(false));
+  const complete = matches.every(
+    ({ loaderData }) => loaderData === undefined || (loaderData as { degraded?: unknown } | null)?.degraded === false
+  );
   const kept = tags.filter(usableTag);
   if (matches.length === 0 || !complete || kept.length === 0 || !(found || missing)) return { ...NEVER };
   if (missing) return { ...NEVER, 'Vercel-Cache-Tag': [...kept, NOT_FOUND_TAG].join(',') };

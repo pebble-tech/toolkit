@@ -8,8 +8,8 @@ it. It keeps the site's pages stored on Vercel ([Stored pages](#stored-pages)). 
 pnpm add @pebbletech/cms-site
 ```
 
-Node `>=22.14`. The package has one dependency, `yaml`, which only the `containment` guard reads, and two optional peers,
-`@tanstack/react-start` and `@vercel/functions`, which only `/server` loads.
+Node `>=22.14`. The package has one dependency, `yaml`, which only the `containment` guard reads, and one optional peer,
+`@vercel/functions`, which only `/server` loads.
 
 | Part | For |
 |---|---|
@@ -82,12 +82,19 @@ What holds, and what a site must do for it:
   itself. Inside an ISR function every other path gets a 503 before the site runs, so a crafted address cannot store a
   draft.
 - **An incomplete page is not stored.** A loader returns `degraded: true` when it goes on without something it could not
-  read, and `degraded: false` when it has everything. A page whose loaders say neither is not stored: every visitor gets a
-  503 with the page in it, which the checks below show at once.
+  read, and `degraded: false` when it has everything. **Every loader of the page that returns anything must say so**, the
+  root's and a layout's too: one that says neither keeps the page from being stored, whatever the others say, and every
+  visitor gets a 503 with the page in it, which the checks below show at once. A list goes into an object (`{ posts,
+  degraded: false }`). A loader that returns nothing has nothing to say.
 - **`noindex` is decided by host, in front of the functions.** One copy serves every host, so a stored page must not name
   the host that asked: build canonical links and the sitemap from `storedPages.origin`. Every host but that one gets
   `X-Robots-Tag: noindex, nofollow`. A deployment whose `MARKETING_URL` is unset or a Pebble host says it on every answer
-  as well. A listed page that says `noindex` on the real site, in a header or in its HTML, is not stored.
+  as well. A listed answer that carries `X-Robots-Tag: noindex` on the real site is not stored:
+  that header is how a site tells hosts apart, and inside an ISR function the host is never the visitor's.
+- **A page's own `noindex` goes in its HTML** (`<meta name="robots">` in the route's `head`), such as an empty category's
+  or an editor's choice. It is stored like any other change, so a purge replaces the copy that still has the old text. It
+  must come from the page's content, never from the host: one copy serves them all, and `checkNoindexByHost` fails on a
+  page that says it.
 - **A stored page may not depend on the request.** One copy serves every query string, and the function does not see it.
   Anything that reads the query, a cookie or a header belongs in the browser.
 - **A 404 is stored, and every purge deletes it**, so a page published later is there on the next request. Pages that exist
@@ -98,8 +105,21 @@ For a stored page the deploy ships one marked copy of the server function and li
 `site-deploy-production.yml` takes such links from `@pebbletech/infra@0.15.0` on and refuses them before, **after** it has
 deployed the CMS: move the site's workflow pins first, or in the same pull request.
 
-`cacheServerFn(tags)` keeps the data of a link click on the CDN, best effort. Call it last in each public read, and never
-in one that can return a draft.
+The data of a link click (`/_serverFn/...`) is kept on the CDN, best effort, when its own function asks for it, last, once
+it has a complete answer:
+
+```ts
+.handler(async ({ data, serverFnMeta }) => {
+  // …
+  if (!found.degraded) cacheServerFn(serverFnMeta, pageTags);
+  return found;
+});
+```
+
+It counts only for the function the browser asked for. A read that another one calls cannot cache the other's answer, so a
+draft, or a read that goes on without something, is not cached when it forgets to say anything. `neverStore()` says it out
+loud: call it in a read of drafts and in one that failed. It marks the whole request, so it also keeps a page from being
+stored, and it wins over `cacheServerFn` and `storedPageHeaders` whichever came first.
 
 ### The checks
 

@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { ISR_FUNCTION_HEADER, NOINDEX, directsNoindex, saysNoindex, type StoredPages } from './stored-pages.js';
+import { ISR_FUNCTION_HEADER, NOINDEX, directsNoindex, type StoredPages } from './stored-pages.js';
 
 export interface OutputRoute {
   src?: string;
@@ -215,6 +215,16 @@ export function startOutput(out: string): VercelStandIn {
     clear: () => copies.clear(),
     stop: () => delete (globalThis as Record<symbol, unknown>)[CONTEXT],
   };
+}
+
+/** Whether a page of HTML tells search engines not to index it. */
+function saysNoindex(html: string): boolean {
+  const content = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+  return (html.match(/<meta\b(?:"[^"]*"|'[^']*'|[^"'>])*>/gi) ?? []).some((tag) => {
+    const value = content.exec(tag);
+    const named = /\bname\s*=\s*["']?(robots|googlebot)["'\s/>]/i.test(tag.replace(content, ' '));
+    return named && directsNoindex(value?.[1] ?? value?.[2] ?? value?.[3] ?? '');
+  });
 }
 
 const PEBBLE_HOSTS = ['site-x-stg.pebbletech.my', 'x-marketing-pr-1.vercel.app', 'other.example'];

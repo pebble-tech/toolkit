@@ -1,7 +1,7 @@
 // The server side of stored pages, for a TanStack Start site on Vercel: which answers may be stored, the purge, and the
-// data of a link click. Its two imports are the site's own copies (optional peers).
-import { getRequestUrl, setResponseHeader } from '@tanstack/react-start/server';
+// data of a link click. `@vercel/functions` is the site's own copy (an optional peer).
 import { addCacheTag, dangerouslyDeleteByTag, invalidateByTag } from '@vercel/functions';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { verifyPurgeRequest } from './index.js';
 import {
@@ -12,10 +12,19 @@ import {
   isFunctionPath,
   isIndexable,
   isIndexableDeployment,
-  saysNoindex,
   usableTag,
   type StoredPages,
 } from './stored-pages.js';
+
+// What the reads of one request said about its answer, for `answerRequest` to act on once the answer is there.
+interface Said {
+  pathname: string;
+  /** `neverStore` was called: nothing undoes it. */
+  never: boolean;
+  /** The tags of a link click whose own function asked to be cached. */
+  tags: string[];
+}
+const reading = new AsyncLocalStorage<Said>();
 
 /**
  * Answers one request of the site, from its first request middleware:
@@ -31,6 +40,8 @@ import {
  * - A stored page's answer is stored only when it says it is complete (`storedPageHeaders`).
  * - `X-Robots-Tag` by the deployment for a stored page, by the host as well for any other answer. `withStoredPages` adds it
  *   by host in front of both.
+ * - The data of a link click is cached when its own function asked for it (`cacheServerFn`).
+ * - An answer one of whose reads called `neverStore` is neither stored nor cached, whatever else was said.
  */
 export async function answerRequest(
   stored: StoredPages,
@@ -44,11 +55,29 @@ export async function answerRequest(
     ? isIndexableDeployment(stored, MARKETING_URL)
     : isIndexable(stored, request.url, MARKETING_URL);
   const lost = (request.headers.has(ISR_FUNCTION_HEADER) && !listed) || isFunctionPath(stored, pathname);
-  const answer = lost ? notStored() : listed ? await finish(await respond(), indexable) : await respond();
+  const said: Said = { pathname, never: false, tags: [] };
+  const answer = lost ? notStored() : await judge(await reading.run(said, respond), said, listed, indexable);
   if (indexable) return answer;
   const headers = new Headers(answer.headers);
   headers.set('x-robots-tag', NOINDEX);
   return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
+}
+
+async function judge(response: Response, said: Said, listed: boolean, indexable: boolean): Promise<Response> {
+  if (!said.never && listed) return finish(response, indexable);
+  if (!said.never && (said.tags.length === 0 || response.status !== 200)) return response;
+  const headers = new Headers(response.headers);
+  if (said.never) {
+    for (const name of ['vercel-cache-tag', 'vercel-cdn-cache-control', 'cdn-cache-control']) headers.delete(name);
+    headers.set('cache-control', 'private, no-store');
+  } else {
+    headers.set('cache-control', 'public, max-age=0, must-revalidate');
+    headers.set('vercel-cdn-cache-control', 'public, s-maxage=86400, stale-while-revalidate=86400');
+    headers.set('vercel-cache-tag', said.tags.join(','));
+  }
+  const { status, statusText } = response;
+  const answer = new Response(response.body, { status, statusText, headers });
+  return listed ? finish(answer, indexable) : answer;
 }
 
 // Vercel stores a 200, a redirect, a 404 and a 410, and keeps the copy it has on any other status; its docs do not say
@@ -57,8 +86,10 @@ export async function answerRequest(
 // - A response that says it is complete, by carrying Vercel-Cache-Tag, is stored under those tags. The header is not
 //   enough: in an ISR function only addCacheTag tags the stored copy.
 // - Any other 200, 404 or 410 becomes a 503 with the same body: not stored, the old copy stays, and a visitor who is the
-//   first to ask still gets a usable page. So does one that says noindex, in a header or in its HTML, on a site that is
-//   indexed, and one whose body breaks off.
+//   first to ask still gets a usable page. So does one whose body breaks off.
+// - A page that says noindex in its HTML is stored as it is: that is the page's own word, such as an empty category's or
+//   an editor's choice, and the only way a purge can replace a copy that still has the old text. The same word in
+//   X-Robots-Tag is refused: that header is how a site tells hosts apart, and in here the host is never the visitor's.
 // - Everything stored but a 200 gets the tag that each purge deletes.
 // - A 5xx passes: it is not stored.
 async function finish(response: Response, indexable: boolean): Promise<Response> {
@@ -73,11 +104,10 @@ async function finish(response: Response, indexable: boolean): Promise<Response>
   const { status, statusText, headers } = response;
   let body: ArrayBuffer | null = null;
   try {
-    // The whole page before it is judged: it is made once for all its visitors, so nobody waits for it twice.
+    // The whole page first: one that breaks off must not be stored.
     if (response.body) body = await response.arrayBuffer();
-    const html = body && /\bhtml\b/i.test(headers.get('content-type') ?? '') ? new TextDecoder().decode(body) : '';
-    if (indexable && (directsNoindex(headers.get('x-robots-tag') ?? '') || saysNoindex(html)))
-      throw new Error('it says noindex: take it off the list of stored pages');
+    if (indexable && directsNoindex(headers.get('x-robots-tag') ?? ''))
+      throw new Error('it has X-Robots-Tag: noindex. A page says that in its HTML; the host is judged before the site');
     // Stored without its tags, a page could not be purged.
     await addCacheTag(tags);
     return new Response(body, { status, statusText, headers });
@@ -112,16 +142,26 @@ export async function answerPurge(request: Request): Promise<Response> {
 }
 
 /**
- * Keeps the data a browser asks for on a link click (`GET /_serverFn/...`) on Vercel's CDN: one copy per region, best
- * effort, purged by the pages' tags. Should a purge get lost, it is made again after a day, behind one more old answer. It is not ISR, because the same path also
- * serves drafts. Call it in each public read, last, once it has a complete answer: what does not call it (a draft, a
- * missing document, a failed read) is never cached. While a page renders on the server the same functions run inside the
- * page's own request, whose headers are the page's: nothing is set.
+ * Says that this answer holds something no one else may get, or misses something: a draft, or a read that failed. It is
+ * then neither stored nor cached. It wins over `cacheServerFn` and `storedPageHeaders`, called before or after it, and it
+ * reaches the whole request, so a read inside another read marks the outer one's answer too.
  */
-export function cacheServerFn(tags: readonly string[]): void {
-  const kept = tags.filter(usableTag);
-  if (kept.length === 0 || !getRequestUrl().pathname.startsWith('/_serverFn/')) return;
-  setResponseHeader('Cache-Control', 'public, max-age=0, must-revalidate');
-  setResponseHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=86400');
-  setResponseHeader('Vercel-Cache-Tag', kept.join(','));
+export function neverStore(): void {
+  const said = reading.getStore();
+  if (said) said.never = true;
+}
+
+/**
+ * Keeps the data a browser asks for on a link click (`GET /_serverFn/...`) on Vercel's CDN: one copy per region, best
+ * effort, purged by the pages' tags. Should a purge get lost, it is made again after a day, behind one more old answer. It
+ * is not ISR, because the same path also serves drafts.
+ *
+ * Call it in each public read, last, once it has a complete answer, with the handler's own `serverFnMeta`. It counts only
+ * for the function the browser asked for: a read that another one calls cannot cache the other's answer. So what does
+ * not ask for itself (a draft, a missing document, a failed read) is never cached, whatever it reads on the way, and
+ * neither is a page, whose own headers decide.
+ */
+export function cacheServerFn(serverFnMeta: { id: string }, tags: readonly string[]): void {
+  const said = reading.getStore();
+  if (said?.pathname === `/_serverFn/${serverFnMeta.id}`) said.tags = tags.filter(usableTag);
 }
