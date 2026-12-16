@@ -1,19 +1,24 @@
 # @pebbletech/cms-site
 
-What a Pebble client site (`apps/marketing`, `@site/content`) needs from the CMS wire, with **no peer dependencies**:
-no Payload, no Next.js, no database. Its code imports `node:crypto` and nothing else, so the site's containment checks
-need no exemption for it. It also ships the repository guards every site runs, so they stop being copied between sites.
+What a Pebble client site (`apps/marketing`, `@site/content`) needs from the CMS wire: no Payload, no Next.js, no
+database. Its signing code imports `node:crypto` and nothing else, so the site's containment checks need no exemption for
+it. It keeps the site's pages stored on Vercel ([Stored pages](#stored-pages)). It also ships the repository guards every site runs, so they stop being copied between sites.
 
 ```sh
 pnpm add @pebbletech/cms-site
 ```
 
-Node `>=22.14`. The package has one dependency, `yaml`, which only the `containment` guard reads.
+Node `>=22.14`. The package has one dependency, `yaml`, which only the `containment` guard reads, and two optional peers,
+`@tanstack/react-start` and `@vercel/functions`, which only `/server` loads.
 
 | Part | For |
 |---|---|
 | `@pebbletech/cms-site` | verify a purge or preview link, sign and build them, cache tags |
 | `@pebbletech/cms-site/vite` | `siteContainment()`, the Vite plugin that fails the build on Next.js, Payload or `@pebbletech/cms` |
+| `@pebbletech/cms-site/stored-pages` | the list of stored pages and a page's headers; imports nothing, so the Nitro config and the browser load it |
+| `@pebbletech/cms-site/nitro` | `withStoredPages()`, the site's Nitro config with its stored pages |
+| `@pebbletech/cms-site/server` | what a request, a purge and a link click do, for TanStack Start on Vercel |
+| `@pebbletech/cms-site/testing` | the built site behind a stand-in for Vercel, and the checks every site needs |
 | `pebble-site-guard` (bin) | the repository guards below, run in the site's own repository |
 
 `@pebbletech/cms/site` re-exports `@pebbletech/cms-site`, with the same names and behaviour, so a site can move over
@@ -25,6 +30,99 @@ entry included.
 `signPurge`, `verifyPurge`, `verifyPurgeRequest`, `signPreview`, `buildPreviewUrl`, `verifyPreview` and the tag
 helpers (`collectionTag`, `docTag`, `globalTag`, `SITE_CACHE_TAG`), as documented in
 [`@pebbletech/cms`](../cms/README.md). Both ends of a wire import the same code.
+
+## Stored pages
+
+Vercel keeps one durable copy of each listed page (Incremental Static Regeneration), so a visitor almost never waits for
+the CMS, a publish refreshes the copies, and they stay when the CMS is down. A site supplies three things: the pages, the
+one address that is indexed, and each page's tags.
+
+```ts
+// apps/marketing/src/stored-pages.ts: imports nothing of the app, because nitro.config.ts loads it
+import { defineStoredPages } from '@pebbletech/cms-site/stored-pages';
+
+export const storedPages = defineStoredPages({
+  origin: 'https://www.example.com',
+  pages: ['/', '/posts/:slug', '/sitemap.xml'],
+});
+```
+
+```ts
+// apps/marketing/nitro.config.ts
+export default defineNitroConfig(
+  withStoredPages(storedPages, { preset: 'vercel', vercel: { config: { runtime: 'nodejs24.x' } } })
+);
+```
+
+```ts
+// apps/marketing/src/start.ts: the first request middleware
+const site = createMiddleware({ type: 'request' }).server(({ request, next }) =>
+  answerRequest(storedPages, request, async () => (await next()).response)
+);
+export const startInstance = createStart(() => ({ requestMiddleware: [site] }));
+```
+
+```ts
+// apps/marketing/src/routes/api.revalidate.ts
+server: { handlers: { POST: ({ request }) => answerPurge(request) } },
+```
+
+```tsx
+// Each page route, and the root route with the tags of what every page shows
+headers: ({ matches }) => storedPageHeaders(matches, [SITE_CACHE_TAG, collectionTag('posts')]),
+```
+
+The site's own redirects go inside `answerRequest`'s callback. A handler that is not a page (`/sitemap.xml`) sets
+`Vercel-Cache-Tag` itself, once it has everything.
+
+What holds, and what a site must do for it:
+
+- **Only listed pages are stored.** `defineStoredPages` throws on a page that would take in `/preview`, `/api`,
+  `/_serverFn`, `/ingest` or `/robots.txt` (`/:slug` does), and `withStoredPages` on a route rule that stores anything
+  itself. Inside an ISR function every other path gets a 503 before the site runs, so a crafted address cannot store a
+  draft.
+- **An incomplete page is not stored.** A loader returns `degraded: true` when it goes on without something it could not
+  read, and `degraded: false` when it has everything. A page whose loaders say neither is not stored: every visitor gets a
+  503 with the page in it, which the checks below show at once.
+- **`noindex` is decided by host, in front of the functions.** One copy serves every host, so a stored page must not name
+  the host that asked: build canonical links and the sitemap from `storedPages.origin`. Every host but that one gets
+  `X-Robots-Tag: noindex, nofollow`. A deployment whose `MARKETING_URL` is unset or a Pebble host says it on every answer
+  as well. A listed page that says `noindex` on the real site is not stored.
+- **A stored page may not depend on the request.** One copy serves every query string, and the function does not see it.
+  Anything that reads the query, a cookie or a header belongs in the browser.
+- **A 404 is stored, and every purge deletes it**, so a page published later is there on the next request. Pages that exist
+  are marked stale: the next visitor gets the old copy at once, the one after gets the new page.
+- **A copy lives for a day at most before it is made again**, in the background, should a purge get lost.
+
+For a stored page the deploy ships one marked copy of the server function and links the others to it. The toolkit's
+`site-deploy-production.yml` takes such links from `@pebbletech/infra@0.15.0` on and refuses them before, **after** it has
+deployed the CMS: move the site's workflow pins first, or in the same pull request.
+
+`cacheServerFn(tags)` keeps the data of a link click on the CDN, best effort. Call it last in each public read, and never
+in one that can return a draft.
+
+### The checks
+
+```ts
+import { buildSite, startOutput, checkNoindexByHost /* … */ } from '@pebbletech/cms-site/testing';
+
+const built = buildSite(marketingDirectory, { VITE_POSTHOG_KEY: '' }); // vite build, a few seconds
+const site = startOutput(built.out); // CMS_URL, MARKETING_URL and the secrets come from process.env
+
+await checkNoindexByHost(site, storedPages, ['/', '/posts/first']);
+```
+
+| Check | Fails when |
+|---|---|
+| `checkOnlyListedPagesAreStored` | another path is ISR, a function does not mark its requests, or the host route is not first |
+| `checkNoindexByHost` | a page is not stored, is `noindex` on the real host or indexable on another, or names the host that asked |
+| `checkIncompleteIsNotStored` | a page made while the CMS fails is stored, or the old copy is lost |
+| `checkDraftIsNeverStored` | a signed preview is stored, or a crafted address shows it |
+| `checkNotFoundClearsOnPublish` | an address stays a 404 after its page is published |
+
+They run the built site behind a stand-in that follows Vercel's docs and does the worst where those are silent. Whether a
+purge reaches the copies on Vercel itself only a deployment shows: publish on staging and look for `x-vercel-cache: STALE`,
+then `HIT` with the new text.
 
 ## The rule
 
@@ -49,7 +147,7 @@ Reads `pnpm-lock.yaml` (the closure of every importer but the CMS app, through l
 `packageExtensions` and a pnpmfile) and every `package.json` outside the CMS app. Refuses `next`, `payload`,
 `@payloadcms/*`, `@pebbletech/cms` and `@site/cms` as a dependency of any kind, bundled, aliased, overridden or in an
 `imports` target; a path into the CMS app; and anything that does not come from the registry (`file:`, `link:`, git,
-tarball URL). `@pebbletech/cms-site` is allowed: it has no peers, so there is no exemption to maintain.
+tarball URL). `@pebbletech/cms-site` is allowed: it needs none of them, so there is no exemption to maintain.
 
 ```sh
 pnpm exec pebble-site-guard output [dir]     # default .vercel/output

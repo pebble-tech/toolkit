@@ -1,0 +1,114 @@
+// The server side of stored pages, for a TanStack Start site on Vercel: which answers may be stored, the purge, and the
+// data of a link click. Its two imports are the site's own copies (optional peers).
+import { getRequestUrl, setResponseHeader } from '@tanstack/react-start/server';
+import { addCacheTag, dangerouslyDeleteByTag, invalidateByTag } from '@vercel/functions';
+
+import { verifyPurgeRequest } from './index.js';
+import {
+  ISR_FUNCTION_HEADER,
+  NOINDEX,
+  NOT_FOUND_TAG,
+  isFunctionPath,
+  isIndexable,
+  isIndexableDeployment,
+  type StoredPages,
+} from './stored-pages.js';
+
+/**
+ * Answers one request of the site, from its first request middleware:
+ *
+ *     createMiddleware({ type: 'request' }).server(({ request, next }) =>
+ *       answerRequest(storedPages, request, async () => (await next()).response));
+ *
+ * `respond` is the site's own part, its redirects included. Around it:
+ *
+ * - Inside an ISR function every answer is stored under the address that was asked. Nitro works the page out from that
+ *   address and can end up elsewhere: at the function's own name when it finds no page (nitrojs/nitro#4446) or, for a
+ *   crafted address, at /preview, whose draft would be stored. Anything but a listed page gets a 503, unrendered.
+ * - A stored page's answer is stored only when it says it is complete (`storedPageHeaders`).
+ * - `X-Robots-Tag` by the deployment for a stored page, by the host as well for any other answer. `withStoredPages` adds it
+ *   by host in front of both.
+ */
+export async function answerRequest(
+  stored: StoredPages,
+  request: Request,
+  respond: () => Promise<Response>
+): Promise<Response> {
+  const { MARKETING_URL } = process.env;
+  const { pathname } = new URL(request.url);
+  const listed = stored.has(pathname);
+  const indexable = listed
+    ? isIndexableDeployment(stored, MARKETING_URL)
+    : isIndexable(stored, request.url, MARKETING_URL);
+  const lost = (request.headers.has(ISR_FUNCTION_HEADER) && !listed) || isFunctionPath(stored, pathname);
+  const answer = lost ? notStored() : listed ? await finish(await respond(), indexable) : await respond();
+  if (indexable) return answer;
+  const headers = new Headers(answer.headers);
+  headers.set('x-robots-tag', NOINDEX);
+  return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
+}
+
+// Vercel stores a 200, a redirect, a 404 and a 410, and keeps the copy it has on any other status; its docs do not say
+// that a no-store header changes that. So the status decides:
+//
+// - A response that says it is complete, by carrying Vercel-Cache-Tag, is stored under those tags. The header is not
+//   enough: in an ISR function only addCacheTag tags the stored copy.
+// - Any other 200, 404 or 410 becomes a 503 with the same body: not stored, the old copy stays, and a visitor who is the
+//   first to ask still gets a usable page. So does one that says noindex on a site that is indexed.
+// - A redirect is stored, with a tag, so that a purge takes it away.
+// - A 5xx passes: it is not stored.
+async function finish(response: Response, indexable: boolean): Promise<Response> {
+  const redirect = [301, 302, 307, 308].includes(response.status);
+  if (!redirect && ![200, 404, 410].includes(response.status)) return response;
+  const tags = response.headers.get('vercel-cache-tag') ?? (redirect ? NOT_FOUND_TAG : null);
+  if (!tags) return notStored(response);
+  if (indexable && /noindex|none/i.test(response.headers.get('x-robots-tag') ?? '')) {
+    process.stderr.write('A stored page says noindex: take it off the list of stored pages. It was not stored.\n');
+    return notStored(response);
+  }
+  try {
+    await addCacheTag(tags.split(','));
+    return response;
+  } catch (error) {
+    // Stored without its tags, a page could not be purged.
+    process.stderr.write(`The cache tags of a page could not be set: ${String(error)}\n`);
+    return notStored(response);
+  }
+}
+
+function notStored(response?: Response): Response {
+  const headers = new Headers(response?.headers);
+  headers.delete('vercel-cache-tag');
+  headers.delete('location');
+  headers.set('cache-control', 'private, no-store');
+  headers.set('retry-after', '30');
+  return new Response(response?.body ?? null, { status: 503, headers });
+}
+
+/**
+ * `POST /api/revalidate`, the CMS's signed purge. The pages under its tags are marked stale: the next visitor gets the old
+ * copy at once while the new one is made. Stored 404s are deleted: the page just published must not be a 404 once more.
+ * A bad signature, an altered body or an old timestamp is refused before any tag is touched; the reason is not told.
+ */
+export async function answerPurge(request: Request): Promise<Response> {
+  const secret = process.env.REVALIDATE_SECRET;
+  if (!secret) return new Response('Revalidate secret not configured', { status: 500 });
+  const verdict = await verifyPurgeRequest(request, { secret });
+  if (!verdict.ok) return new Response('Refused', { status: verdict.status });
+  await Promise.all([invalidateByTag(verdict.tags), dangerouslyDeleteByTag(NOT_FOUND_TAG)]);
+  return Response.json({ revalidated: true, tags: verdict.tags });
+}
+
+/**
+ * Keeps the data a browser asks for on a link click (`GET /_serverFn/...`) on Vercel's CDN: one copy per region, best
+ * effort, purged by the pages' tags, and a day at most should a purge get lost. It is not ISR, because the same path also
+ * serves drafts. Call it in each public read, last, once it has a complete answer: what does not call it (a draft, a
+ * missing document, a failed read) is never cached. While a page renders on the server the same functions run inside the
+ * page's own request, whose headers are the page's: nothing is set.
+ */
+export function cacheServerFn(tags: readonly string[]): void {
+  if (tags.length === 0 || !getRequestUrl().pathname.startsWith('/_serverFn/')) return;
+  setResponseHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+  setResponseHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=86400');
+  setResponseHeader('Vercel-Cache-Tag', tags.join(','));
+}

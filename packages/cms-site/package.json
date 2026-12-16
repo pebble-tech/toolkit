@@ -1,7 +1,7 @@
 {
   "name": "@pebbletech/cms-site",
   "version": "0.1.0",
-  "description": "The site side of the Pebble CMS wire, with no peers: signed purge and preview, the containment Vite plugin and the pebble-site-guard repository guards",
+  "description": "The site side of the Pebble CMS wire: signed purge and preview, stored pages (Vercel ISR), the containment Vite plugin and the pebble-site-guard repository guards",
   "keywords": [
     "containment",
     "payload",
@@ -32,6 +32,26 @@
       "import": "./dist/vite.js",
       "default": "./dist/vite.js"
     },
+    "./stored-pages": {
+      "types": "./dist/stored-pages.d.ts",
+      "import": "./dist/stored-pages.js",
+      "default": "./dist/stored-pages.js"
+    },
+    "./nitro": {
+      "types": "./dist/nitro.d.ts",
+      "import": "./dist/nitro.js",
+      "default": "./dist/nitro.js"
+    },
+    "./server": {
+      "types": "./dist/server.d.ts",
+      "import": "./dist/server.js",
+      "default": "./dist/server.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js",
+      "default": "./dist/testing.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -46,8 +66,26 @@
   "dependencies": {
     "yaml": "2.9.1"
   },
+  "peerDependencies": {
+    "@tanstack/react-start": "^1.169.3",
+    "@vercel/functions": "^3.11.4"
+  },
+  "peerDependenciesMeta": {
+    "@tanstack/react-start": {
+      "optional": true
+    },
+    "@vercel/functions": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@tanstack/react-router": "1.170.45",
+    "@tanstack/react-start": "1.169.3",
     "@types/node": "catalog:",
+    "@vercel/functions": "3.11.4",
+    "nitro": "3.0.260903-beta",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "catalog:",
     "vite": "8.3.5",
     "vitest": "catalog:"

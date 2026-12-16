@@ -42,16 +42,18 @@ test(
   }
 );
 
-test('the package has no peer dependencies, and its one dependency is yaml', () => {
+test('every peer dependency is optional, and the one dependency is yaml', () => {
   const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as Record<string, unknown>;
-  expect(manifest.peerDependencies).toBeUndefined();
-  expect(manifest.peerDependenciesMeta).toBeUndefined();
+  // Only /server loads them. A site has both; the CMS and a site without stored pages need neither.
+  const peers = ['@tanstack/react-start', '@vercel/functions'];
+  expect(Object.keys(manifest.peerDependencies as object)).toEqual(peers);
+  expect(manifest.peerDependenciesMeta).toEqual(Object.fromEntries(peers.map((peer) => [peer, { optional: true }])));
   expect(Object.keys(manifest.dependencies as object)).toEqual(['yaml']);
 });
 
 // The built entries in a fresh Node, with a resolve hook that throws on any specifier but a Node built-in or a relative one.
-test('the signing entry and the Vite plugin import nothing but Node built-ins', { timeout: 60_000 }, () => {
-  for (const module of ['index.js', 'vite.js']) {
+test('every entry but /server imports nothing but Node built-ins', { timeout: 60_000 }, () => {
+  for (const module of ['index.js', 'vite.js', 'stored-pages.js', 'nitro.js', 'testing.js']) {
     const script = `
       import { registerHooks } from 'node:module';
       registerHooks({
@@ -66,6 +68,11 @@ test('the signing entry and the Vite plugin import nothing but Node built-ins', 
     const output = execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
     expect(Number(output.trim())).toBeGreaterThan(0);
   }
+});
+
+// The browser bundle loads it.
+test('stored-pages imports nothing at all', () => {
+  expect(readFileSync(join(packageDir, 'dist/stored-pages.js'), 'utf8')).not.toMatch(/^\s*(import|export .* from)\b/m);
 });
 
 test('the bin runs the containment guard against the directory it is run in', { timeout: 60_000 }, () => {
