@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { getPayload, handleEndpoints, type Payload, type SanitizedConfig } from 'payload';
+import { getPayload, handleEndpoints, type Config, type Payload, type SanitizedConfig } from 'payload';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
 
@@ -69,7 +69,7 @@ describe.skipIf(skipped)('a purge and the commit of its change', () => {
       logger: { options: { level: 'error' }, destination } as never,
       afterResponse,
       // A plugin with a `custom` of its own.
-      plugins: [(incoming) => ({ ...incoming, custom: { own: true } })],
+      plugins: [Object.assign((incoming: Config) => ({ ...incoming, custom: { own: true } }), { order: 99 })],
     });
     open.push(await getPayload({ config, key }));
     return { config, payloadInstanceCacheKey: key };

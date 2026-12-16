@@ -220,7 +220,8 @@ export default createCmsConfig({ afterResponse: after /* … */ });
 
 It covers every collection and global of the config: publish, unpublish, delete, bulk edits and bulk deletes. On Vercel
 the function stays alive until the purge is done, the save no longer waits for the site, and a purge that gives up is
-logged and passed to `onGiveUp` the same way. Outside a request (`payload run`, a migration, a test) `after` throws and
+logged and passed to `onGiveUp` the same way. `after` is best effort: a function that dies in that moment takes the
+purge with it. Outside a request (`payload run`, a migration, a test) `after` throws and
 the purge is sent from the hook, before the commit, as it is without `afterResponse`; nothing else is sure to run before
 such a process ends. A page the site was already making when the purge arrived can still be stored with the old text. For
 both, the site's own expiry is the limit.

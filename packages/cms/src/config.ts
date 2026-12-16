@@ -385,11 +385,6 @@ const capAllUploads =
     collections: config.collections?.map((collection) => capUploads(collection, uploadCap)),
   });
 
-// Runs last too, so a plugin that sets `custom` itself does not drop it.
-const keepAfterResponse =
-  (afterResponse: AfterResponse): Plugin =>
-  (config) => ({ ...config, custom: { ...config.custom, [AFTER_RESPONSE]: afterResponse } });
-
 // With per-type caps, Payload's own limits must let the largest allowed file through, so the per-type check decides.
 // Its multipart parser stops a file that reaches `fileSize` exactly, so one byte more is allowed, and the whole
 // request may be larger than Payload's 50 MiB default when the video cap is: the file plus a megabyte of form fields.
@@ -446,7 +441,8 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
   const storage = options.storage ?? storageFromEnv();
   const cmsUrl = process.env.CMS_URL;
 
-  return buildConfig({
+  const { afterResponse } = options;
+  const built = buildConfig({
     secret,
     serverURL: cmsUrl,
     ...(cmsUrl ? { csrf: [cmsUrl] } : {}),
@@ -490,7 +486,9 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
       ...(storage ? storagePlugins(storage, options.storageCollections ?? [], uploadCap) : []),
       ...(options.plugins ?? []),
       ...(uploadCap ? [capAllUploads(uploadCap)] : []),
-      ...(options.afterResponse ? [keepAfterResponse(options.afterResponse)] : []),
     ],
   });
+  if (!afterResponse) return built;
+  // On the finished config, so no plugin that sets `custom` itself can drop it.
+  return built.then((config) => ({ ...config, custom: { ...config.custom, [AFTER_RESPONSE]: afterResponse } }));
 }
