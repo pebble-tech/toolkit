@@ -6,6 +6,11 @@ import { storedPages } from './stored-pages';
 const site = createMiddleware({ type: 'request' }).server(({ request, next }) =>
   answerRequest(storedPages, request, async () => {
     const { pathname } = new URL(request.url);
+    // Answers of the site's own, not the router's: a 404 with a tag, a redirect, and a page that breaks off.
+    const own = { headers: { 'vercel-cache-tag': 'own' } };
+    if (pathname === '/posts/gone') return new Response('Gone', { ...own, status: 404 });
+    if (pathname === '/posts/broken')
+      return new Response(new ReadableStream({ pull: (stream) => stream.error(new Error('broke off')) }), own);
     if (pathname === '/posts/moved') return new Response(null, { status: 308, headers: { location: '/posts/first' } });
     const { response } = await next();
     if (pathname === '/posts/hidden') response.headers.set('x-robots-tag', 'noindex');

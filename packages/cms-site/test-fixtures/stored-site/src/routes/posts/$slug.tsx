@@ -9,6 +9,7 @@ export const Route = createFileRoute('/posts/$slug')({
     if (!post) throw notFound();
     return post;
   },
+  head: ({ params }) => ({ meta: params.slug === 'quiet' ? [{ name: 'robots', content: 'noindex' }] : [] }),
   headers: ({ matches, params }) => storedPageHeaders(matches, ['collection:posts', `doc:posts:${params.slug}`]),
   component: PostPage,
 });

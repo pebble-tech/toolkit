@@ -77,8 +77,8 @@ The site's own redirects go inside `answerRequest`'s callback. A handler that is
 
 What holds, and what a site must do for it:
 
-- **Only listed pages are stored.** `defineStoredPages` throws on a page that would take in `/preview`, `/api`,
-  `/_serverFn`, `/ingest` or `/robots.txt` (`/:slug` does), and `withStoredPages` on a route rule that stores anything
+- **Only listed pages are stored.** `defineStoredPages` throws on a page that could take in `/preview`, `/api`,
+  `/_serverFn`, `/ingest` or `/robots.txt` (`/:slug` could), and `withStoredPages` on a route rule that stores anything
   itself. Inside an ISR function every other path gets a 503 before the site runs, so a crafted address cannot store a
   draft.
 - **An incomplete page is not stored.** A loader returns `degraded: true` when it goes on without something it could not
@@ -87,7 +87,7 @@ What holds, and what a site must do for it:
 - **`noindex` is decided by host, in front of the functions.** One copy serves every host, so a stored page must not name
   the host that asked: build canonical links and the sitemap from `storedPages.origin`. Every host but that one gets
   `X-Robots-Tag: noindex, nofollow`. A deployment whose `MARKETING_URL` is unset or a Pebble host says it on every answer
-  as well. A listed page that says `noindex` on the real site is not stored.
+  as well. A listed page that says `noindex` on the real site, in a header or in its HTML, is not stored.
 - **A stored page may not depend on the request.** One copy serves every query string, and the function does not see it.
   Anything that reads the query, a cookie or a header belongs in the browser.
 - **A 404 is stored, and every purge deletes it**, so a page published later is there on the next request. Pages that exist

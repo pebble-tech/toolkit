@@ -11,6 +11,7 @@ import {
   isFunctionPath,
   isIndexable,
   isIndexableDeployment,
+  saysNoindex,
   type StoredPages,
 } from './stored-pages.js';
 
@@ -54,25 +55,30 @@ export async function answerRequest(
 // - A response that says it is complete, by carrying Vercel-Cache-Tag, is stored under those tags. The header is not
 //   enough: in an ISR function only addCacheTag tags the stored copy.
 // - Any other 200, 404 or 410 becomes a 503 with the same body: not stored, the old copy stays, and a visitor who is the
-//   first to ask still gets a usable page. So does one that says noindex on a site that is indexed.
-// - A redirect is stored, with a tag, so that a purge takes it away.
+//   first to ask still gets a usable page. So does one that says noindex, in a header or in its HTML, on a site that is
+//   indexed, and one whose body breaks off.
+// - Everything stored but a 200 gets the tag that each purge deletes.
 // - A 5xx passes: it is not stored.
 async function finish(response: Response, indexable: boolean): Promise<Response> {
   const redirect = [301, 302, 307, 308].includes(response.status);
   if (!redirect && ![200, 404, 410].includes(response.status)) return response;
-  const tags = response.headers.get('vercel-cache-tag') ?? (redirect ? NOT_FOUND_TAG : null);
-  if (!tags) return notStored(response);
-  if (indexable && /noindex|none/i.test(response.headers.get('x-robots-tag') ?? '')) {
-    process.stderr.write('A stored page says noindex: take it off the list of stored pages. It was not stored.\n');
-    return notStored(response);
-  }
+  const tags = response.headers.get('vercel-cache-tag')?.split(',') ?? [];
+  if (tags.length === 0 && !redirect) return notStored(response);
+  if (response.status !== 200 && !tags.includes(NOT_FOUND_TAG)) tags.push(NOT_FOUND_TAG);
+  const { status, statusText, headers } = response;
+  let body: ArrayBuffer | null = null;
   try {
-    await addCacheTag(tags.split(','));
-    return response;
-  } catch (error) {
+    // The whole page before it is judged: it is made once for all its visitors, so nobody waits for it twice.
+    if (response.body) body = await response.arrayBuffer();
+    const html = body && /\bhtml\b/i.test(headers.get('content-type') ?? '') ? new TextDecoder().decode(body) : '';
+    if (indexable && (/noindex|none/i.test(headers.get('x-robots-tag') ?? '') || saysNoindex(html)))
+      throw new Error('it says noindex: take it off the list of stored pages');
     // Stored without its tags, a page could not be purged.
-    process.stderr.write(`The cache tags of a page could not be set: ${String(error)}\n`);
-    return notStored(response);
+    await addCacheTag(tags);
+    return new Response(body, { status, statusText, headers });
+  } catch (error) {
+    process.stderr.write(`A page of the list was not stored: ${String(error)}\n`);
+    return notStored(new Response(body, { headers }));
   }
 }
 

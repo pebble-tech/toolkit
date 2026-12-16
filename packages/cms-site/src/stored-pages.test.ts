@@ -25,11 +25,14 @@ describe('defineStoredPages', () => {
   });
 
   test.each([
-    ['/preview', 'would store /preview'],
-    ['/:slug', 'would store /preview'],
-    ['/:locale/:slug', 'would store /api/revalidate'],
-    ['/robots.txt', 'would store /robots.txt'],
-    ['/ingest/:rest', 'would store /ingest/e'],
+    ['/preview', 'could store /preview'],
+    ['/preview/:slug', 'could store /preview'],
+    ['/:slug', 'could store /preview'],
+    ['/:locale/about', 'could store /preview'],
+    ['/api/anything', 'could store /preview'],
+    ['/_serverFn/:id', 'could store /preview'],
+    ['/robots.txt', 'could store /preview'],
+    ['/ingest/:a/:b', 'could store /preview'],
     ['/posts/**', 'is not a page path'],
     ['/about-us/', 'is not a page path'],
     ['about-us', 'is not a page path'],
@@ -47,6 +50,7 @@ describe('defineStoredPages', () => {
     'https://client.pebbletech.my',
     'https://site-client-stg.pebbletech.my',
     'https://client.vercel.app',
+    'https://client.vercel.app.',
   ])('refuses %s as the address that is indexed', (address) => {
     expect(() => define(['/'], address)).toThrow('defineStoredPages:');
   });
@@ -112,7 +116,7 @@ describe('storedPageHeaders', () => {
     ['a route that failed', [[ok({ degraded: false }), { status: 'error' }], ['site']]],
     ['a route that did not finish', [[ok({ degraded: false }), { status: 'pending' }], ['site']]],
     ['no route at all', [[], ['site']]],
-    ['no tag a purge could use', [[ok({ degraded: false })], ['', 'a,b', 'x'.repeat(257)]]],
+    ['no tag a purge could use', [[ok({ degraded: false })], ['', 'a,b', 'x'.repeat(257), 'doc:posts:中文', 'a\nb']]],
   ])('does not tag a page with %s', (_what, args) => {
     expect(storedPageHeaders(...args)).toEqual(NEVER);
   });

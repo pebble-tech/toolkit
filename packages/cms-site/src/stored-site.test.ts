@@ -97,10 +97,14 @@ describe('a site with stored pages', () => {
     expect((await site.ask(STAGING, '/robots.txt')).body).toBe('Disallow: /');
   });
 
-  test('a listed page that says noindex on the real site is not stored', async () => {
-    cms.posts.push({ slug: 'hidden', title: 'Hidden', published: true });
+  test.each([
+    ['says noindex in a header', 'hidden'],
+    ['says noindex in its HTML', 'quiet'],
+    ['breaks off', 'broken'],
+  ])('a listed page that %s is not stored', async (_what, slug) => {
+    cms.posts.push({ slug, title: 'Not for the list', published: true });
     for (let i = 0; i < 2; i++)
-      expect(await site.ask(stored.host, '/posts/hidden')).toMatchObject({ status: 503, cache: 'MISS' });
+      expect(await site.ask(stored.host, `/posts/${slug}`)).toMatchObject({ status: 503, cache: 'MISS' });
   });
 
   test.each([
@@ -154,11 +158,14 @@ describe('a site with stored pages', () => {
     ]);
   });
 
-  test('a stored redirect goes with the next purge', async () => {
-    expect(await site.ask(stored.host, '/posts/moved')).toMatchObject({ status: 308, cache: 'MISS' });
-    expect(await site.ask(stored.host, '/posts/moved')).toMatchObject({ status: 308, cache: 'HIT' });
+  test.each([
+    ['redirect', '/posts/moved', 308],
+    ["404 of the site's own", '/posts/gone', 404],
+  ])('a stored %s goes with the next purge', async (_what, path, status) => {
+    expect(await site.ask(stored.host, path)).toMatchObject({ status, cache: 'MISS' });
+    expect(await site.ask(stored.host, path)).toMatchObject({ status, cache: 'HIT' });
     await purge('collection:posts');
-    expect(await site.ask(stored.host, '/posts/moved')).toMatchObject({ status: 308, cache: 'MISS' });
+    expect(await site.ask(stored.host, path)).toMatchObject({ status, cache: 'MISS' });
   });
 
   test("a link click's data is kept on the CDN once it is complete, and a page's own headers stay the page's", async () => {

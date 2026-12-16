@@ -39,8 +39,9 @@ export interface StoredPages {
 const PEBBLE_HOST = /(^|\.)(pebbletech\.my|vercel\.app)$/i;
 // Pebble's own site is the one whose real address is a Pebble name.
 const PEBBLE_SITE = /^(www\.)?pebbletech\.my$/;
-// Answers that differ by request, drafts among them: no listed page may take one in.
-const NEVER_STORED = ['/preview', '/api/revalidate', '/_serverFn/x', '/ingest/e', '/robots.txt', '/_vercel/x'];
+// Where answers differ by request, drafts among them: no listed page may take one in. So the first part of a path is
+// always a name, and never one of these, nor one that starts with an underscore (/_serverFn, /_vercel).
+const NEVER_STORED = ['preview', 'api', 'ingest', 'robots.txt'];
 const PAGE = /^\/$|^(\/(:[A-Za-z]\w*|[A-Za-z0-9_][A-Za-z0-9._-]*))+$/;
 
 /** A site's stored pages. Throws on an address or a page that could not be stored safely, so the build fails on it. */
@@ -52,6 +53,7 @@ export function defineStoredPages(options: StoredPagesOptions): StoredPages {
   const { origin, hostname: host } = url;
   if (url.protocol !== 'https:' || options.origin !== origin)
     fail(`origin must be exactly https://<host>, not ${options.origin}`);
+  if (host.endsWith('.')) fail(`${host} ends in a dot`);
   if (PEBBLE_HOST.test(host) && !PEBBLE_SITE.test(host))
     fail(`${host} is never indexed: origin is the site's own address`);
 
@@ -59,14 +61,13 @@ export function defineStoredPages(options: StoredPagesOptions): StoredPages {
   if (pages.length === 0) fail('name at least one page');
   const patterns = pages.map((page) => {
     if (!PAGE.test(page)) fail(`${page} is not a page path such as /about-us or /posts/:slug`);
+    const first = page.split('/')[1]!;
+    if (/^[:_]/.test(first) || NEVER_STORED.includes(first))
+      fail(`${page} could store /preview, /api or another answer that is different for each request: name the page`);
     return new RegExp(`^${page.replaceAll('.', '\\.').replace(/:\w+/g, '[^/]+')}$`);
   });
   if (new Set(pages).size < pages.length) fail('a page is listed twice');
   const has = (pathname: string) => patterns.some((pattern) => pattern.test(pathname));
-  for (const path of NEVER_STORED) {
-    const taken = pages.find((_, i) => patterns[i]!.test(path));
-    if (taken) fail(`${taken} would store ${path}, which is different for each request: list the pages by name`);
-  }
   // Nitro's own naming (normalizeRouteDest), for the paths PAGE allows.
   const functions = pages.map((page) => {
     const name = page === '/' ? '/index' : page.replace(/:(\w+)/g, '[$1]').replace(/[^\w.[\]/]/g, '-');
@@ -97,7 +98,14 @@ export function isIndexable(stored: StoredPages, requestUrl: string, marketingUr
 }
 
 const NEVER = { 'Cache-Control': 'private, no-store' };
-const usable = (tag: string) => tag.length > 0 && tag.length <= 256 && !tag.includes(',');
+// What a header and a cache tag can both hold. A tag left out, such as one with a Chinese slug, leaves the others.
+const usable = (tag: string) => /^[ -+\--~]{1,256}$/.test(tag);
+
+/** Whether a page of HTML tells search engines not to index it. */
+export function saysNoindex(html: string): boolean {
+  const tags = html.match(/<meta\b[^>]*>/gi) ?? [];
+  return tags.some((tag) => /\bname=["']?(robots|googlebot)\b/i.test(tag) && /\b(noindex|none)\b/i.test(tag));
+}
 
 /**
  * The headers of a stored page: `headers: ({ matches }) => storedPageHeaders(matches, tags)`. Give them to the root route
@@ -124,7 +132,7 @@ export function storedPageHeaders(
   const said = data.map((loaded) => (loaded as { degraded?: unknown } | null)?.degraded);
   const complete = !said.includes(true) && (data.length === 0 || said.includes(false));
   const kept = tags.filter(usable);
-  if (matches.length === 0 || !complete || kept.length === 0 || !(found || missing)) return NEVER;
+  if (matches.length === 0 || !complete || kept.length === 0 || !(found || missing)) return { ...NEVER };
   if (missing) return { ...NEVER, 'Vercel-Cache-Tag': [...kept, NOT_FOUND_TAG].join(',') };
   return { 'Vercel-Cache-Tag': kept.join(',') };
 }

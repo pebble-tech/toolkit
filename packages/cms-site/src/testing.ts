@@ -6,12 +6,13 @@
 // sees another host and none of the query string, and a captured path that is decoded on its way to the function. What it
 // proves is that this build is safe under those rules, not that Vercel follows them: that needs a deployment.
 import assert from 'node:assert/strict';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { ISR_FUNCTION_HEADER, NOINDEX, type StoredPages } from './stored-pages.js';
+import { ISR_FUNCTION_HEADER, NOINDEX, saysNoindex, type StoredPages } from './stored-pages.js';
 
 export interface OutputRoute {
   src?: string;
@@ -19,6 +20,7 @@ export interface OutputRoute {
   handle?: string;
   continue?: boolean;
   headers?: Record<string, string>;
+  status?: number;
   missing?: { type: string; value: string }[];
 }
 export interface Prerender {
@@ -128,14 +130,14 @@ export function startOutput(out: string): VercelStandIn {
   const { functions, routes, prerender, route } = output;
   const copies = new Map<string, Copy>();
   const handlers = new Map<string, Promise<{ default: Handler }>>();
-  let tags: string[] = [];
+  const tagging = new AsyncLocalStorage<string[]>();
   const mark = (purged: string | string[], change: (key: string, copy: Copy) => void) => {
     for (const [key, copy] of copies) if (copy.tags.some((tag) => [purged].flat().includes(tag))) change(key, copy);
     return Promise.resolve();
   };
   (globalThis as Record<symbol, unknown>)[CONTEXT] = {
     get: () => ({
-      addCacheTag: async (added: string | string[]) => void tags.push(...[added].flat()),
+      addCacheTag: async (added: string | string[]) => void tagging.getStore()?.push(...[added].flat()),
       purge: {
         invalidateByTag: (purged: string | string[]) => mark(purged, (_, copy) => (copy.stale = true)),
         dangerouslyDeleteByTag: (purged: string | string[]) => mark(purged, (key) => copies.delete(key)),
@@ -148,22 +150,35 @@ export function startOutput(out: string): VercelStandIn {
     const { handler } = JSON.parse(readFileSync(join(directory, '.vc-config.json'), 'utf8')) as { handler: string };
     const url = pathToFileURL(join(directory, handler)).href;
     if (!handlers.has(name)) handlers.set(name, import(/* @vite-ignore */ url) as Promise<{ default: Handler }>);
-    tags = [];
-    const response = await (await handlers.get(name)!).default.fetch(request, { waitUntil: () => {} });
-    return { status: response.status, headers: [...response.headers], body: await response.text(), tags, stale: false };
+    const app = (await handlers.get(name)!).default;
+    const tags: string[] = [];
+    return tagging.run(tags, async () => {
+      const response = await app.fetch(request, { waitUntil: () => {} });
+      const { status, headers } = response;
+      return { status, headers: [...headers], body: await response.text(), tags, stale: false };
+    });
   };
 
   async function ask(host: string, path: string, init?: RequestInit): Promise<Reply> {
     const url = new URL(path, `https://${host}`);
-    const added = routes
+    const before = routes
       .slice(0, filesystem(routes))
-      .filter((r) => r.continue && new RegExp(`^(?:${r.src})$`).test(url.pathname))
+      .filter((r) => new RegExp(`^(?:${r.src})$`).test(url.pathname))
       .filter((r) => !r.missing?.some((m) => m.type === 'host' && m.value === host));
+    const added = before.filter((r) => r.continue);
     const reply = (copy: Copy, cache: Reply['cache']): Reply => {
       const headers = new Headers(copy.headers);
       for (const r of added) for (const [name, value] of Object.entries(r.headers ?? {})) headers.set(name, value);
       return { status: copy.status, headers, body: copy.body, cache };
     };
+
+    // A redirect of the routes themselves, before any function.
+    const redirect = before.find((r) => !r.continue && r.status);
+    if (redirect)
+      return reply(
+        { status: redirect.status!, headers: Object.entries(redirect.headers ?? {}), body: '', tags: [], stale: false },
+        null
+      );
 
     const { name, groups } = route(url.pathname);
     const isr = prerender[name];
@@ -261,7 +276,7 @@ export async function checkNoindexByHost(
       assert.deepEqual([path, made.status, made.cache], [path, 200, 'MISS']);
       const real = await site.ask(stored.host, path);
       assert.deepEqual([path, real.cache, robots(real), real.body], [path, 'HIT', null, made.body]);
-      assert.doesNotMatch(real.body, /<meta[^>]*\bnoindex/i, `${path} says noindex itself`);
+      assert.ok(!saysNoindex(real.body), `${path} says noindex itself`);
       for (const host of otherHosts) {
         const other = await site.ask(host, path);
         assert.deepEqual([path, host, other.cache, robots(other)], [path, host, 'HIT', NOINDEX]);
