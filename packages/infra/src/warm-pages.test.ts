@@ -116,6 +116,12 @@ describe('warm-pages', () => {
     expect(asked).toHaveLength(1);
   });
 
+  test('says so when the sitemap cannot be read', async () => {
+    const { base, asked } = await site(() => ({ status: 503 }));
+    expect(await warmPages(base, quick)).toMatchObject({ warmed: 0, stopped: '/sitemap.xml could not be read' });
+    expect(asked).toHaveLength(2);
+  });
+
   test('asks once more for a sitemap and a page that failed while the CMS was starting', async () => {
     const { base, asked } = await site((path, time) =>
       time === 1 && (path === '/sitemap.xml' || path === '/a') ? { status: 503 } : list('/', '/a', '/b')(path, time)

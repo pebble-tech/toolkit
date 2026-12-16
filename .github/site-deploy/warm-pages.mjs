@@ -58,7 +58,8 @@ export async function warmPages(base, options = {}) {
       const mitigated = response.headers.get('x-vercel-mitigated');
       unwelcome = status === 403 || status === 429 || mitigated !== null;
       note = mitigated ?? response.headers.get('x-vercel-cache') ?? '-';
-      if (!unwelcome) body = await response.text();
+      if (unwelcome) await response.body?.cancel();
+      else body = await response.text();
     } catch (error) {
       note = error instanceof Error ? error.name : 'error';
     }
@@ -72,6 +73,7 @@ export async function warmPages(base, options = {}) {
   // The CMS behind it may still be starting.
   if (sitemap.broken) sitemap = await ask('/sitemap.xml');
   if (sitemap.unwelcome) return none('the site refused the first request');
+  if (sitemap.broken) return none('/sitemap.xml could not be read');
   const paths = sitemap.ok ? sitemapPaths(/<urlset[\s>]/.test(sitemap.body) ? sitemap.body : '') : [];
   if (paths.length === 0) return none('/sitemap.xml lists no pages');
 
