@@ -64,8 +64,10 @@ export async function answerRequest(
 }
 
 async function judge(response: Response, said: Said, listed: boolean, indexable: boolean): Promise<Response> {
-  if (!said.never && listed) return finish(response, indexable);
+  if (!said.never && listed) return finish(response, said, indexable);
   if (!said.never && (said.tags.length === 0 || response.status !== 200)) return response;
+  // All of it before it is called cacheable: a read that is still running can say never.
+  if (!said.never) response = new Response(await response.arrayBuffer(), response);
   const headers = new Headers(response.headers);
   if (said.never) {
     for (const name of ['vercel-cache-tag', 'vercel-cdn-cache-control', 'cdn-cache-control']) headers.delete(name);
@@ -77,7 +79,7 @@ async function judge(response: Response, said: Said, listed: boolean, indexable:
   }
   const { status, statusText } = response;
   const answer = new Response(response.body, { status, statusText, headers });
-  return listed ? finish(answer, indexable) : answer;
+  return listed ? finish(answer, said, indexable) : answer;
 }
 
 // Vercel stores a 200, a redirect, a 404 and a 410, and keeps the copy it has on any other status; its docs do not say
@@ -92,7 +94,7 @@ async function judge(response: Response, said: Said, listed: boolean, indexable:
 //   X-Robots-Tag is refused: that header is how a site tells hosts apart, and in here the host is never the visitor's.
 // - Everything stored but a 200 gets the tag that each purge deletes.
 // - A 5xx passes: it is not stored.
-async function finish(response: Response, indexable: boolean): Promise<Response> {
+async function finish(response: Response, said: Said, indexable: boolean): Promise<Response> {
   const redirect = [301, 302, 307, 308].includes(response.status);
   if (!redirect && ![200, 404, 410].includes(response.status)) return response;
   // A redirect that asks not to be kept, such as one for a moment's trouble: Vercel would store it, but not a 303.
@@ -104,8 +106,9 @@ async function finish(response: Response, indexable: boolean): Promise<Response>
   const { status, statusText, headers } = response;
   let body: ArrayBuffer | null = null;
   try {
-    // The whole page first: one that breaks off must not be stored.
+    // The whole page first: one that breaks off must not be stored, and a read that is still running can say never.
     if (response.body) body = await response.arrayBuffer();
+    if (said.never) return notStored(new Response(body, { headers }));
     if (indexable && directsNoindex(headers.get('x-robots-tag') ?? ''))
       throw new Error('it has X-Robots-Tag: noindex. A page says that in its HTML; the host is judged before the site');
     // Stored without its tags, a page could not be purged.

@@ -219,10 +219,10 @@ export function startOutput(out: string): VercelStandIn {
 
 /** Whether a page of HTML tells search engines not to index it. */
 function saysNoindex(html: string): boolean {
-  const content = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+  const content = /(?<![\w-])content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
   return (html.match(/<meta\b(?:"[^"]*"|'[^']*'|[^"'>])*>/gi) ?? []).some((tag) => {
     const value = content.exec(tag);
-    const named = /\bname\s*=\s*["']?(robots|googlebot)["'\s/>]/i.test(tag.replace(content, ' '));
+    const named = /(?<![\w-])name\s*=\s*["']?(robots|googlebot)["'\s/>]/i.test(tag.replace(content, ' '));
     return named && directsNoindex(value?.[1] ?? value?.[2] ?? value?.[3] ?? '');
   });
 }

@@ -35,7 +35,7 @@ helpers (`collectionTag`, `docTag`, `globalTag`, `SITE_CACHE_TAG`), as documente
 
 Vercel keeps one durable copy of each listed page (Incremental Static Regeneration), so a visitor almost never waits for
 the CMS, a publish refreshes the copies, and they stay when the CMS is down. A site supplies three things: the pages, the
-one address that is indexed, and each page's tags.
+one address that is indexed, and each page's tags. It needs `@vercel/functions` installed.
 
 ```ts
 // apps/marketing/src/stored-pages.ts: imports nothing of the app, because nitro.config.ts loads it

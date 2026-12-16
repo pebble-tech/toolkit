@@ -105,6 +105,7 @@ describe('a site with stored pages', () => {
   test.each([
     ['says noindex in a header', 'hidden'],
     ['breaks off', 'broken'],
+    ['says never while it is on its way', 'late'],
   ])('a listed page that %s is not stored', async (_what, slug) => {
     cms.posts.push({ slug, title: 'Not for the list', published: true });
     for (let i = 0; i < 2; i++)
@@ -220,7 +221,7 @@ describe('a site with stored pages', () => {
       expect(incomplete.body).toContain('incomplete');
     });
 
-    test.each(['fetchNeverFirst', 'fetchNeverLast'])(
+    test.each(['fetchNeverFirst', 'fetchNeverLast', 'fetchNeverLate'])(
       'is never kept once a read inside says never, whichever came first: %s',
       async (name) => {
         const reply = await click(name);

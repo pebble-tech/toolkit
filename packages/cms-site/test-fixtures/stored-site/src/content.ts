@@ -55,6 +55,11 @@ export const fetchNeverLast = createServerFn({ method: 'GET' }).handler(async ({
   cacheServerFn(serverFnMeta, ['site']);
   return { name: `never last ${await readSecretly()}` };
 });
+// One whose answer is on its way when a read of it says never.
+export const fetchNeverLate = createServerFn({ method: 'GET' }).handler(async ({ serverFnMeta }) => {
+  cacheServerFn(serverFnMeta, ['site']);
+  return { name: 'never late', rest: new Promise((resolve) => setTimeout(resolve, 20)).then(() => readSecretly()) };
+});
 // One that asks, and reads another that asks with other tags: its own count.
 export const fetchOuter = createServerFn({ method: 'GET' }).handler(async ({ serverFnMeta }) => {
   cacheServerFn(serverFnMeta, ['outer']);

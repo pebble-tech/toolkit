@@ -1,4 +1,4 @@
-import { answerRequest } from '@pebbletech/cms-site/server';
+import { answerRequest, neverStore } from '@pebbletech/cms-site/server';
 import { createMiddleware, createStart } from '@tanstack/react-start';
 
 import { storedPages } from './stored-pages';
@@ -11,6 +11,15 @@ const site = createMiddleware({ type: 'request' }).server(({ request, next }) =>
     if (pathname === '/posts/gone') return new Response('Gone', { ...own, status: 404 });
     if (pathname === '/posts/broken')
       return new Response(new ReadableStream({ pull: (stream) => stream.error(new Error('broke off')) }), own);
+    if (pathname === '/posts/late') {
+      const late = async (stream: ReadableStreamDefaultController) => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        neverStore();
+        stream.enqueue(new TextEncoder().encode('late'));
+        stream.close();
+      };
+      return new Response(new ReadableStream({ start: late }), own);
+    }
     if (pathname === '/posts/busy')
       return new Response(null, { status: 302, headers: { location: '/', 'cache-control': 'no-store' } });
     if (pathname === '/posts/moved') return new Response(null, { status: 308, headers: { location: '/posts/first' } });
