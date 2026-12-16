@@ -76,7 +76,7 @@ async function clear(response: Response, said: Said): Promise<Response> {
   const shared =
     asked ||
     CDN_HEADERS.some((name) => response.headers.has(name)) ||
-    /s-maxage/i.test(response.headers.get('cache-control') ?? '');
+    /\b(public|max-age|s-maxage)\b/i.test(response.headers.get('cache-control') ?? '');
   // All of an answer that a cache may keep, before it goes out: a read that is still running can say never.
   if (!said.never && shared) response = new Response(response.body && (await response.arrayBuffer()), response);
   if (!said.never && !asked) return response;
@@ -110,7 +110,8 @@ async function finish(response: Response, said: Said, indexable: boolean): Promi
   // A redirect that is not to be kept, such as one for a moment's trouble: Vercel would store it, but not a 303.
   if (redirect && (said.never || /no-store/i.test(response.headers.get('cache-control') ?? ''))) {
     const headers = new Headers(response.headers);
-    headers.delete('content-length');
+    for (const name of [...CDN_HEADERS, 'content-length']) headers.delete(name);
+    headers.set('cache-control', 'private, no-store');
     return new Response(null, { status: 303, headers });
   }
   const tags = (response.headers.get('vercel-cache-tag') ?? '').split(',').flatMap((tag) => tag.trim() || []);

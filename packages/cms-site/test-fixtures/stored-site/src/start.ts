@@ -34,7 +34,10 @@ const site = createMiddleware({ type: 'request' }).server(({ request, next }) =>
       return new Response(null, { status: 302, headers: { location: '/', 'cache-control': 'no-store' } });
     if (pathname === '/posts/private') {
       neverStore();
-      return new Response(null, { status: 302, headers: { location: '/' } });
+      return new Response(null, {
+        status: 302,
+        headers: { location: '/', 'cache-control': 'public, max-age=600', 'cdn-cache-control': 'max-age=600' },
+      });
     }
     if (pathname === '/posts/moved') return new Response(null, { status: 308, headers: { location: '/posts/first' } });
     const { response } = await next();

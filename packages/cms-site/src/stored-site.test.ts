@@ -277,6 +277,10 @@ describe('a site with stored pages', () => {
     for (let i = 0; i < 2; i++) {
       const reply = await site.ask(stored.host, path);
       expect([reply.status, reply.cache, reply.headers.get('location')]).toEqual([303, 'MISS', '/']);
+      expect([reply.headers.get('cache-control'), reply.headers.get('cdn-cache-control')]).toEqual([
+        'private, no-store',
+        null,
+      ]);
     }
   });
 

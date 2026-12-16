@@ -179,6 +179,7 @@ describe('withStoredPages', () => {
   test.each([
     [{ '/secret/**': { isr: true } }, 'sets isr'],
     [{ '/**': { swr: 60 } }, 'sets swr'],
+    [{ '/**': { swr: 0 } }, 'sets swr'],
     [{ '/a': { cache: { maxAge: 1 } } }, 'sets cache'],
     [{ '/a': { static: true } }, 'sets static'],
     [{ '/about-us': { headers: {} } }, 'has a route rule of its own'],
