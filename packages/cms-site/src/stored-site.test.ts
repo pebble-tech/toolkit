@@ -106,6 +106,7 @@ describe('a site with stored pages', () => {
     ['says noindex in a header', 'hidden'],
     ['breaks off', 'broken'],
     ['says never while it is on its way', 'late'],
+    ['says never once its body is asked for', 'lazy'],
   ])('a listed page that %s is not stored', async (_what, slug) => {
     cms.posts.push({ slug, title: 'Not for the list', published: true });
     for (let i = 0; i < 2; i++)

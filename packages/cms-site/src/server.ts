@@ -56,7 +56,9 @@ export async function answerRequest(
     : isIndexable(stored, request.url, MARKETING_URL);
   const lost = (request.headers.has(ISR_FUNCTION_HEADER) && !listed) || isFunctionPath(stored, pathname);
   const said: Said = { pathname, never: false, tags: [] };
-  const answer = lost ? notStored() : await judge(await reading.run(said, respond), said, listed, indexable);
+  const answer = lost
+    ? notStored()
+    : await reading.run(said, async () => judge(await respond(), said, listed, indexable));
   if (indexable) return answer;
   const headers = new Headers(answer.headers);
   headers.set('x-robots-tag', NOINDEX);

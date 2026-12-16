@@ -20,6 +20,14 @@ const site = createMiddleware({ type: 'request' }).server(({ request, next }) =>
       };
       return new Response(new ReadableStream({ start: late }), own);
     }
+    if (pathname === '/posts/lazy') {
+      const pull = (stream: ReadableStreamDefaultController) => {
+        neverStore();
+        stream.enqueue(new TextEncoder().encode('lazy'));
+        stream.close();
+      };
+      return new Response(new ReadableStream({ pull }, { highWaterMark: 0 }), own);
+    }
     if (pathname === '/posts/busy')
       return new Response(null, { status: 302, headers: { location: '/', 'cache-control': 'no-store' } });
     if (pathname === '/posts/moved') return new Response(null, { status: 308, headers: { location: '/posts/first' } });
