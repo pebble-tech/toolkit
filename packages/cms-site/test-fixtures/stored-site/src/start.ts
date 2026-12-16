@@ -20,16 +20,22 @@ const site = createMiddleware({ type: 'request' }).server(({ request, next }) =>
       };
       return new Response(new ReadableStream({ start: late }), own);
     }
-    if (pathname === '/posts/lazy') {
+    if (pathname === '/posts/lazy' || pathname === '/lazy') {
       const pull = (stream: ReadableStreamDefaultController) => {
         neverStore();
         stream.enqueue(new TextEncoder().encode('lazy'));
         stream.close();
       };
-      return new Response(new ReadableStream({ pull }, { highWaterMark: 0 }), own);
+      // With the site's own CDN header, on a page of the list and on a path that is not.
+      const headers = { ...own.headers, 'vercel-cdn-cache-control': 'public, s-maxage=60' };
+      return new Response(new ReadableStream({ pull }, { highWaterMark: 0 }), { headers });
     }
     if (pathname === '/posts/busy')
       return new Response(null, { status: 302, headers: { location: '/', 'cache-control': 'no-store' } });
+    if (pathname === '/posts/private') {
+      neverStore();
+      return new Response(null, { status: 302, headers: { location: '/' } });
+    }
     if (pathname === '/posts/moved') return new Response(null, { status: 308, headers: { location: '/posts/first' } });
     const { response } = await next();
     if (pathname === '/posts/hidden') response.headers.set('x-robots-tag', 'noindex');

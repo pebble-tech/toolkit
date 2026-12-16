@@ -130,6 +130,9 @@ const built = buildSite(marketingDirectory, { VITE_POSTHOG_KEY: '' }); // vite b
 const site = startOutput(built.out); // CMS_URL, MARKETING_URL and the secrets come from process.env
 
 await checkNoindexByHost(site, storedPages, ['/', '/posts/first']);
+
+site.stop(); // in afterAll
+built.remove();
 ```
 
 | Check | Fails when |

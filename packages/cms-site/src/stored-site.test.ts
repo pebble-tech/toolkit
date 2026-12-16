@@ -242,6 +242,17 @@ describe('a site with stored pages', () => {
       expect(await site.ask(stored.host, '/posts/members')).toMatchObject({ status: 503, cache: 'MISS' });
   });
 
+  test.each(['/posts/lazy', '/lazy'])(
+    'a read that says never clears the CDN headers the site set itself: %s',
+    async (path) => {
+      const { headers, body } = await site.ask(stored.host, path);
+      const cdn = ['vercel-cdn-cache-control', 'cdn-cache-control', 'vercel-cache-tag'].map((name) =>
+        headers.get(name)
+      );
+      expect([body, headers.get('cache-control'), cdn]).toEqual(['lazy', 'private, no-store', [null, null, null]]);
+    }
+  );
+
   test('a page edited to say noindex itself replaces its old copy, and the host stays indexable', async () => {
     await site.ask(stored.host, '/posts/first');
     Object.assign(cms.posts[0]!, { title: 'New title', noindex: true });
@@ -259,9 +270,12 @@ describe('a site with stored pages', () => {
     expect((await site.ask(stored.host, '/posts/first')).body).not.toContain('<meta name="robots"');
   });
 
-  test('a redirect that asks not to be kept is not stored', async () => {
+  test.each([
+    ['asks not to be kept', '/posts/busy'],
+    ['comes from a read that says never', '/posts/private'],
+  ])('a redirect that %s is not stored', async (_what, path) => {
     for (let i = 0; i < 2; i++) {
-      const reply = await site.ask(stored.host, '/posts/busy');
+      const reply = await site.ask(stored.host, path);
       expect([reply.status, reply.cache, reply.headers.get('location')]).toEqual([303, 'MISS', '/']);
     }
   });

@@ -44,7 +44,7 @@ const STORING = ['isr', 'swr', 'cache', 'static'];
 export function withStoredPages<Config extends object>(stored: StoredPages, config: Config): Config {
   const given = config as NitroConfigPart;
   for (const [path, rules] of Object.entries(given.routeRules ?? {})) {
-    const storing = STORING.find((name) => name in rules);
+    const storing = STORING.find((name) => (rules as Record<string, unknown>)[name]);
     if (storing) throw new Error(`withStoredPages: the route rule of ${path} sets ${storing}: list the page instead`);
     if (stored.pages.includes(path))
       throw new Error(`withStoredPages: ${path} is a stored page and has a route rule of its own`);

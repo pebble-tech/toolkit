@@ -58,30 +58,38 @@ export async function answerRequest(
   const said: Said = { pathname, never: false, tags: [] };
   const answer = lost
     ? notStored()
-    : await reading.run(said, async () => judge(await respond(), said, listed, indexable));
+    : await reading.run(said, async () => {
+        const response = await respond();
+        return listed ? finish(response, said, indexable) : clear(response, said);
+      });
   if (indexable) return answer;
   const headers = new Headers(answer.headers);
   headers.set('x-robots-tag', NOINDEX);
   return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
 }
 
-async function judge(response: Response, said: Said, listed: boolean, indexable: boolean): Promise<Response> {
-  if (!said.never && listed) return finish(response, said, indexable);
-  if (!said.never && (said.tags.length === 0 || response.status !== 200)) return response;
-  // All of it before it is called cacheable: a read that is still running can say never.
-  if (!said.never) response = new Response(await response.arrayBuffer(), response);
+const CDN_HEADERS = ['vercel-cdn-cache-control', 'cdn-cache-control', 'vercel-cache-tag'];
+
+// An answer that is not a stored page: what the CDN may keep of it, and for how long.
+async function clear(response: Response, said: Said): Promise<Response> {
+  const asked = said.tags.length > 0 && response.status === 200;
+  const shared =
+    asked ||
+    CDN_HEADERS.some((name) => response.headers.has(name)) ||
+    /s-maxage/i.test(response.headers.get('cache-control') ?? '');
+  // All of an answer that a cache may keep, before it goes out: a read that is still running can say never.
+  if (!said.never && shared) response = new Response(response.body && (await response.arrayBuffer()), response);
+  if (!said.never && !asked) return response;
   const headers = new Headers(response.headers);
   if (said.never) {
-    for (const name of ['vercel-cache-tag', 'vercel-cdn-cache-control', 'cdn-cache-control']) headers.delete(name);
+    for (const name of CDN_HEADERS) headers.delete(name);
     headers.set('cache-control', 'private, no-store');
   } else {
     headers.set('cache-control', 'public, max-age=0, must-revalidate');
     headers.set('vercel-cdn-cache-control', 'public, s-maxage=86400, stale-while-revalidate=86400');
     headers.set('vercel-cache-tag', said.tags.join(','));
   }
-  const { status, statusText } = response;
-  const answer = new Response(response.body, { status, statusText, headers });
-  return listed ? finish(answer, said, indexable) : answer;
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
 // Vercel stores a 200, a redirect, a 404 and a 410, and keeps the copy it has on any other status; its docs do not say
@@ -99,9 +107,12 @@ async function judge(response: Response, said: Said, listed: boolean, indexable:
 async function finish(response: Response, said: Said, indexable: boolean): Promise<Response> {
   const redirect = [301, 302, 307, 308].includes(response.status);
   if (!redirect && ![200, 404, 410].includes(response.status)) return response;
-  // A redirect that asks not to be kept, such as one for a moment's trouble: Vercel would store it, but not a 303.
-  if (redirect && /no-store/i.test(response.headers.get('cache-control') ?? ''))
-    return new Response(null, { status: 303, headers: response.headers });
+  // A redirect that is not to be kept, such as one for a moment's trouble: Vercel would store it, but not a 303.
+  if (redirect && (said.never || /no-store/i.test(response.headers.get('cache-control') ?? ''))) {
+    const headers = new Headers(response.headers);
+    headers.delete('content-length');
+    return new Response(null, { status: 303, headers });
+  }
   const tags = (response.headers.get('vercel-cache-tag') ?? '').split(',').flatMap((tag) => tag.trim() || []);
   if (tags.length === 0 && !redirect) return notStored(response);
   if (response.status !== 200 && !tags.includes(NOT_FOUND_TAG)) tags.push(NOT_FOUND_TAG);
@@ -124,9 +135,7 @@ async function finish(response: Response, said: Said, indexable: boolean): Promi
 
 function notStored(response?: Response): Response {
   const headers = new Headers(response?.headers);
-  headers.delete('vercel-cache-tag');
-  headers.delete('location');
-  headers.delete('content-length');
+  for (const name of [...CDN_HEADERS, 'location', 'content-length']) headers.delete(name);
   headers.set('cache-control', 'private, no-store');
   headers.set('retry-after', '30');
   return new Response(response?.body ?? null, { status: 503, headers });

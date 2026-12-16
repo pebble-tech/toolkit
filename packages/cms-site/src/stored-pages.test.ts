@@ -163,7 +163,7 @@ describe('withStoredPages', () => {
     const module = () => {};
     const config = withStoredPages(stored, {
       preset: 'vercel',
-      routeRules: { '/x': { headers: { a: 'b' } } },
+      routeRules: { '/x': { headers: { a: 'b' }, cache: false } },
       vercel: { regions: ['sin1'], config: { runtime: 'nodejs24.x', routes: [own] } },
       modules: [module],
     });
