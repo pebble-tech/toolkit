@@ -100,7 +100,8 @@ export function isIndexable(stored: StoredPages, requestUrl: string, marketingUr
 
 const NEVER = { 'Cache-Control': 'private, no-store' };
 // What a header and a cache tag can both hold. A tag left out, such as one with a Chinese slug, leaves the others.
-const usable = (tag: string) => /^[ -+\--~]{1,256}$/.test(tag);
+/** @internal */
+export const usableTag = (tag: string) => /^[ -+\--~]{1,256}$/.test(tag);
 
 /** Whether the directives of an `X-Robots-Tag` or a robots meta tag say noindex. `max-image-preview:none` does not. */
 export function directsNoindex(directives: string): boolean {
@@ -141,7 +142,7 @@ export function storedPageHeaders(
   const data = matches.map((match) => match.loaderData).filter((loaded) => loaded !== undefined);
   const said = data.map((loaded) => (loaded as { degraded?: unknown } | null)?.degraded);
   const complete = !said.includes(true) && (data.length === 0 || said.includes(false));
-  const kept = tags.filter(usable);
+  const kept = tags.filter(usableTag);
   if (matches.length === 0 || !complete || kept.length === 0 || !(found || missing)) return { ...NEVER };
   if (missing) return { ...NEVER, 'Vercel-Cache-Tag': [...kept, NOT_FOUND_TAG].join(',') };
   return { 'Vercel-Cache-Tag': kept.join(',') };

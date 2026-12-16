@@ -13,6 +13,7 @@ import {
   isIndexable,
   isIndexableDeployment,
   saysNoindex,
+  usableTag,
   type StoredPages,
 } from './stored-pages.js';
 
@@ -63,6 +64,9 @@ export async function answerRequest(
 async function finish(response: Response, indexable: boolean): Promise<Response> {
   const redirect = [301, 302, 307, 308].includes(response.status);
   if (!redirect && ![200, 404, 410].includes(response.status)) return response;
+  // A redirect that asks not to be kept, such as one for a moment's trouble: Vercel would store it, but not a 303.
+  if (redirect && /no-store/i.test(response.headers.get('cache-control') ?? ''))
+    return new Response(null, { status: 303, headers: response.headers });
   const tags = (response.headers.get('vercel-cache-tag') ?? '').split(',').flatMap((tag) => tag.trim() || []);
   if (tags.length === 0 && !redirect) return notStored(response);
   if (response.status !== 200 && !tags.includes(NOT_FOUND_TAG)) tags.push(NOT_FOUND_TAG);
@@ -115,8 +119,9 @@ export async function answerPurge(request: Request): Promise<Response> {
  * page's own request, whose headers are the page's: nothing is set.
  */
 export function cacheServerFn(tags: readonly string[]): void {
-  if (tags.length === 0 || !getRequestUrl().pathname.startsWith('/_serverFn/')) return;
+  const kept = tags.filter(usableTag);
+  if (kept.length === 0 || !getRequestUrl().pathname.startsWith('/_serverFn/')) return;
   setResponseHeader('Cache-Control', 'public, max-age=0, must-revalidate');
   setResponseHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=86400');
-  setResponseHeader('Vercel-Cache-Tag', tags.join(','));
+  setResponseHeader('Vercel-Cache-Tag', kept.join(','));
 }

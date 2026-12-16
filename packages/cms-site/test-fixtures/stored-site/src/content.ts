@@ -9,7 +9,7 @@ export const fetchHome = createServerFn({ method: 'GET' }).handler(async () => {
   let footer: string | null = null;
   try {
     footer = readFooter();
-    cacheServerFn(['site']);
+    cacheServerFn(['site', 'doc:posts:中文']);
   } catch {
     // Shown without it.
   }

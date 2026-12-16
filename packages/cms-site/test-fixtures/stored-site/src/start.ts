@@ -11,6 +11,8 @@ const site = createMiddleware({ type: 'request' }).server(({ request, next }) =>
     if (pathname === '/posts/gone') return new Response('Gone', { ...own, status: 404 });
     if (pathname === '/posts/broken')
       return new Response(new ReadableStream({ pull: (stream) => stream.error(new Error('broke off')) }), own);
+    if (pathname === '/posts/busy')
+      return new Response(null, { status: 302, headers: { location: '/', 'cache-control': 'no-store' } });
     if (pathname === '/posts/moved') return new Response(null, { status: 308, headers: { location: '/posts/first' } });
     const { response } = await next();
     if (pathname === '/posts/hidden') response.headers.set('x-robots-tag', 'noindex');

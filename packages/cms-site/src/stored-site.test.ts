@@ -197,6 +197,13 @@ describe('a site with stored pages', () => {
     expect((await site.ask(stored.host, '/')).headers.get('vercel-cdn-cache-control')).toBeNull();
   });
 
+  test('a redirect that asks not to be kept is not stored', async () => {
+    for (let i = 0; i < 2; i++) {
+      const reply = await site.ask(stored.host, '/posts/busy');
+      expect([reply.status, reply.cache, reply.headers.get('location')]).toEqual([303, 'MISS', '/']);
+    }
+  });
+
   test.each<[string, number, () => RequestInit]>([
     [
       'unsigned',

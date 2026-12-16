@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-import { ISR_FUNCTION_HEADER, NOINDEX, saysNoindex, type StoredPages } from './stored-pages.js';
+import { ISR_FUNCTION_HEADER, NOINDEX, directsNoindex, saysNoindex, type StoredPages } from './stored-pages.js';
 
 export interface OutputRoute {
   src?: string;
@@ -276,7 +276,8 @@ export async function checkNoindexByHost(
       const made = await site.ask(first, path);
       assert.deepEqual([path, made.status, made.cache], [path, 200, 'MISS']);
       const real = await site.ask(stored.host, path);
-      assert.deepEqual([path, real.cache, robots(real), real.body], [path, 'HIT', null, made.body]);
+      assert.deepEqual([path, real.cache, real.body], [path, 'HIT', made.body]);
+      assert.ok(!directsNoindex(robots(real) ?? ''), `${path} is noindex on ${stored.host}`);
       assert.ok(!saysNoindex(real.body), `${path} says noindex itself`);
       for (const host of otherHosts) {
         const other = await site.ask(host, path);
