@@ -72,7 +72,8 @@ server: { handlers: { POST: ({ request }) => answerPurge(request) } },
 headers: ({ matches }) => storedPageHeaders(matches, [SITE_CACHE_TAG, collectionTag('posts')]),
 ```
 
-The site's own redirects go inside `answerRequest`'s callback. A handler that is not a page (`/sitemap.xml`) sets
+The site's own redirects go inside `answerRequest`'s callback. To keep one of a listed page from being stored, call
+`neverStore()` or put `Cache-Control: no-store` on the redirect itself: `setResponseHeader` is not seen. A handler that is not a page (`/sitemap.xml`) sets
 `Vercel-Cache-Tag` itself, once it has everything.
 
 What holds, and what a site must do for it:
