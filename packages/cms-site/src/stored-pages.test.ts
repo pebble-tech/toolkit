@@ -24,6 +24,15 @@ describe('defineStoredPages', () => {
     ]);
   });
 
+  test("takes a site's addresses that end in a slash, and only with it", () => {
+    const stored = define(['/legal/terms/', '/gallery/:album/']);
+    expect(['/legal/terms/', '/gallery/a/', '/legal/terms', '/gallery/a', '/gallery/'].filter(stored.has)).toEqual([
+      '/legal/terms/',
+      '/gallery/a/',
+    ]);
+    expect(stored.functions).toEqual(['/legal/terms/-isr', '/gallery/[album]/-isr']);
+  });
+
   test.each([
     ['/preview', 'could store /preview'],
     ['/preview/:slug', 'could store /preview'],
@@ -34,7 +43,8 @@ describe('defineStoredPages', () => {
     ['/robots.txt', 'could store /preview'],
     ['/ingest/:a/:b', 'could store /preview'],
     ['/posts/**', 'is not a page path'],
-    ['/about-us/', 'is not a page path'],
+    ['/about-us//', 'is not a page path'],
+    ['', 'is not a page path'],
     ['about-us', 'is not a page path'],
     ['/a?b=c', 'is not a page path'],
     ['/../preview', 'is not a page path'],

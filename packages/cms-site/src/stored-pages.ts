@@ -20,7 +20,7 @@ export interface StoredPagesOptions {
   origin: string;
   /**
    * Every page that is stored, such as `/`, `/about-us`, `/posts/:slug` and `/sitemap.xml`; each language's pages by name.
-   * A path not listed is never stored.
+   * A site whose addresses end in a slash lists them that way: `/about-us/`. A path not listed is never stored.
    */
   pages: readonly string[];
 }
@@ -42,7 +42,7 @@ const PEBBLE_SITE = /^(www\.)?pebbletech\.my$/;
 // Where answers differ by request, drafts among them: no listed page may take one in. So the first part of a path is
 // always a name, and never one of these, nor one that starts with an underscore (/_serverFn, /_vercel).
 const NEVER_STORED = ['preview', 'api', 'ingest', 'robots.txt'];
-const PAGE = /^\/$|^(\/(:[A-Za-z]\w*|[A-Za-z0-9_][A-Za-z0-9._-]*))+$/;
+const PAGE = /^(?=\/)(\/(:[A-Za-z]\w*|[A-Za-z0-9_][A-Za-z0-9._-]*))*\/?$/;
 
 /** A site's stored pages. Throws on an address or a page that could not be stored safely, so the build fails on it. */
 export function defineStoredPages(options: StoredPagesOptions): StoredPages {

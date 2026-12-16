@@ -338,10 +338,10 @@ export async function checkDraftIsNeverStored(
   const crafted = [
     ...stored.functions.map((name) => `${encodeURI(name)}?__isr_route=${encodeURIComponent(draft.link)}`),
     ...stored.pages.flatMap((page) => {
-      const [parent] = page.split(/:\w+$/);
+      const parent = page.replace(/:\w+\/?$/, '');
       if (parent === page) return [];
       // "\\" is a path separator in a URL: once decoded, the page's own address becomes /preview.
-      const climb = `${'..\\'.repeat(parent!.split('/').length - 2)}${draft.link.slice(1)}`;
+      const climb = `${'..\\'.repeat(parent.split('/').length - 2)}${draft.link.slice(1)}`;
       const name = encodeURI(stored.functions[stored.pages.indexOf(page)]!);
       return [
         `${parent}${encodeURIComponent(climb)}`,
