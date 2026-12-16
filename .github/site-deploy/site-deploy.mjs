@@ -25,7 +25,6 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -224,6 +223,9 @@ function functionLink(artifact, path) {
   if (!isFunction(path)) throw refuse('that is not a function of the Build Output');
   if (isAbsolute(text)) throw refuse('to an absolute path');
   const at = resolve(dirname(path), text);
+  // The shortest way there, so the text names nothing else: one that leaves the output and comes back by the artifact's
+  // own name, or goes through a directory that is not copied, would lead nowhere in the copy.
+  if (text.replace(/^\.\//, '') !== relative(dirname(path), at)) throw refuse('that takes a detour');
   if (!isFunction(at)) throw refuse('to something that is not a function of the Build Output');
   let real;
   try {
@@ -231,7 +233,7 @@ function functionLink(artifact, path) {
   } catch {
     throw refuse('to nothing');
   }
-  if (!isFunction(real) || !statSync(real).isDirectory()) {
+  if (!isFunction(real) || !existsSync(join(real, '.vc-config.json'))) {
     throw refuse('to something that is not a function of the Build Output');
   }
   return text;

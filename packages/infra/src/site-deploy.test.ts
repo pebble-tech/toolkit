@@ -15,7 +15,7 @@ import {
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -1136,6 +1136,19 @@ describe('prepare', () => {
     ['a link to a directory that is no function', 'functions/link.func', './group'],
     ['a link to a directory inside a function', 'functions/link.func', './api.func/inner.func'],
     ['a link to a file', 'functions/link.func', './file.func'],
+    [
+      'a link to an empty function directory',
+      'functions/link.func',
+      './empty.func',
+      (from) => mkdirSync(join(from, 'functions/empty.func')),
+    ],
+    [
+      'a link through a directory that is not copied',
+      'functions/link.func',
+      './none/../api.func',
+      (from) => mkdirSync(join(from, 'functions/none')),
+    ],
+    ["a link that comes back by the artifact's own name", 'functions/link.func', '../../<name>/functions/api.func'],
     ['a link to the functions directory, which holds it', 'functions/link.func', '.'],
     ['a dangling link', 'functions/link.func', './missing.func'],
     ['a link to itself', 'functions/link.func', './link.func'],
@@ -1162,15 +1175,15 @@ describe('prepare', () => {
   ])('refuses %s, and creates nothing', async (_what, at, text, more) => {
     const from = artifact({
       ...OUTPUT,
-      'functions/other.func/index.mjs': '',
-      'functions/group/x.func/index.mjs': '',
-      'functions/api.func/inner.func/index.mjs': '',
+      'functions/other.func/.vc-config.json': '{}',
+      'functions/group/x.func/.vc-config.json': '{}',
+      'functions/api.func/inner.func/.vc-config.json': '{}',
       'functions/file.func': 'a file',
     });
     if (at.startsWith('functions/api.func/')) rmSync(join(from, at), { recursive: true });
     if (text.includes('linked/')) symlinkSync('./group', join(from, 'functions/linked'));
     more?.(from);
-    symlinkSync(text.replace('<artifact>', from), join(from, at));
+    symlinkSync(text.replace('<artifact>', from).replace('<name>', basename(from)), join(from, at));
     const to = mkdtempSync(join(tmpdir(), 'site-deploy-dir-'));
     const result = await script(['prepare', from, to], {});
     expect([result.code, result.stderr, readdirSync(to)]).toEqual([1, expect.stringContaining('is a symlink'), []]);

@@ -1187,13 +1187,15 @@ directory. Set it whenever the project has a subdirectory root. A caller that ru
 `prepare` keeps one kind of symlink, because Vercel's Build Output defines it and Nitro writes it for each stored page
 (ISR): a relative link at `functions/<path>.func` to another `functions/<path>.func` directory of the same output, or to
 such a link. It stays a link in the deploy. Everything else is refused: a link anywhere else or under another name, an
-absolute one, one that leaves `functions` at any step, and one to a file, to a directory that is no function, to nothing
-or to itself.
+absolute one, one that leaves `functions` at any step or does not take the shortest way, and one to a file, to a
+directory that is no function, to nothing or to itself.
 
 After the site's deploy, `site-deploy-production.yml` runs two jobs side by side: the read-only smoke, and `warm-up`. A
-release starts with no stored pages, so `warm-up` asks the released site for each page of its `/sitemap.xml` once, one
-request every 6 seconds, the home page first. It stops at the first 403, 429 or challenge, after three failures in a row
-and after 10 minutes. It can never fail the release, and it holds no secret. A site whose `/sitemap.xml` is missing, a
+release starts with no stored pages, so `warm-up` asks the released site for each page of its `/sitemap.xml`, one request
+every 6 seconds, the home page first; a page that failed gets a second try at the end. Only the path of an address is
+asked for: a stored page is the same for every query string. It stops at the first 403, 429 or challenge, after three
+failures in a row and after 6 minutes. It can never fail the release, and it holds no secret. A release published while it
+runs waits for it (the caller's `deploy-production` group); cancel the job to go on at once. A site whose `/sitemap.xml` is missing, a
 redirect or a sitemap index gets that one request and nothing more. It is a job of its own because Vercel's bot protection
 judges by address: a burst from the smoke's runner could get the smoke challenged.
 

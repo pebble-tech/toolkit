@@ -371,14 +371,14 @@ jobs:
         run: pnpm smoke
 
   warm-up:
-    # Asks for each page of the sitemap once, so no visitor waits for the first copy of a stored page (warm-pages.mjs). It
+    # Asks for each page of the sitemap, so no visitor waits for the first copy of a stored page (warm-pages.mjs). It
     # never fails a release: the script always exits 0, and a job that could not even start is not the release's failure.
     # A job of its own, beside the smoke and not before it: at its gentle pace 40 pages take over four minutes, which
     # the smoke should not wait, and Vercel's bot protection judges by address, so its requests must not come from the
-    # smoke's runner. No secret, and no environment.
+    # smoke's runner. It gives up after 6 minutes, because the next release waits for it. No secret, and no environment.
     needs: deploy
     runs-on: ubicloud-standard-2
-    timeout-minutes: 15
+    timeout-minutes: 10
     continue-on-error: true
     permissions:
       contents: read

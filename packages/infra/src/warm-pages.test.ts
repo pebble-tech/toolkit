@@ -106,6 +106,16 @@ describe('warm-pages', () => {
     expect(asked.map((a) => a.path)).toEqual(['/sitemap.xml', '/', '/b']);
   });
 
+  test('asks nothing more when the sitemap itself is refused, whatever its status', async () => {
+    const { base, asked } = await site((path, time) =>
+      time === 1 && path === '/sitemap.xml'
+        ? { status: 503, headers: { 'x-vercel-mitigated': 'challenge' } }
+        : list('/')(path, time)
+    );
+    expect(await warmPages(base, quick)).toMatchObject({ warmed: 0, stopped: 'the site refused the first request' });
+    expect(asked).toHaveLength(1);
+  });
+
   test('asks once more for a sitemap and a page that failed while the CMS was starting', async () => {
     const { base, asked } = await site((path, time) =>
       time === 1 && (path === '/sitemap.xml' || path === '/a') ? { status: 503 } : list('/', '/a', '/b')(path, time)

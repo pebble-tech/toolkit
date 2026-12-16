@@ -1,4 +1,4 @@
-// Asks a site that was just released for each page of its sitemap once, so that no visitor waits while its first copy is
+// Asks a site that was just released for each page of its sitemap, so that no visitor waits while its first copy is
 // made: Vercel's stored pages (ISR) belong to one deployment, and a release starts with none. No dependencies, no secret.
 //
 //   node warm-pages.mjs <https://the-site>
@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 const PAUSE_MS = 6_000;
 const TIMEOUT_MS = 60_000;
-const DEADLINE_MS = 10 * 60_000;
+const DEADLINE_MS = 6 * 60_000;
 const FAILURES_IN_A_ROW = 3;
 
 const depth = (path) => path.split('/').filter(Boolean).length;
@@ -46,13 +46,13 @@ export async function warmPages(base, options = {}) {
     const started = Date.now();
     let status = 0;
     let note;
-    let body = '';
+    let body = null;
     let unwelcome = false;
     try {
       const response = await fetch(origin + path, {
         headers: { 'user-agent': 'pebbletech-warm-up' },
         redirect: 'manual',
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(Math.max(1, Math.min(timeoutMs, end - Date.now()))),
       });
       status = response.status;
       const mitigated = response.headers.get('x-vercel-mitigated');
@@ -60,11 +60,11 @@ export async function warmPages(base, options = {}) {
       note = mitigated ?? response.headers.get('x-vercel-cache') ?? '-';
       body = await response.text();
     } catch (error) {
-      status = 0;
       note = error instanceof Error ? error.name : 'error';
     }
-    log(`${status === 200 ? 'ok   ' : 'miss '} ${path}  ${status || 'no answer'} ${note}  ${Date.now() - started} ms`);
-    return { ok: status === 200 && !unwelcome, unwelcome, body, broken: status === 0 || status >= 500 };
+    const ok = status === 200 && body !== null && !unwelcome;
+    log(`${ok ? 'ok   ' : 'miss '} ${path}  ${status || 'no answer'} ${note}  ${Date.now() - started} ms`);
+    return { ok, unwelcome, body, broken: !ok && !unwelcome && (status === 0 || status === 200 || status >= 500) };
   }
 
   const none = (stopped) => ({ warmed: 0, pages: 0, failed: [], stopped });
