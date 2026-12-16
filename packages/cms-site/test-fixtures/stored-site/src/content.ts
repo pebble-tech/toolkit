@@ -1,7 +1,7 @@
 import { verifyPreview } from '@pebbletech/cms-site';
 import { cacheServerFn, neverStore } from '@pebbletech/cms-site/server';
 import { createServerFn } from '@tanstack/react-start';
-import { setResponseHeader } from '@tanstack/react-start/server';
+import { setResponseHeader, setResponseStatus } from '@tanstack/react-start/server';
 
 import { readFooter, readPosts } from './cms.server';
 
@@ -23,6 +23,8 @@ export const fetchPost = createServerFn({ method: 'GET' })
     const post = readPosts().find((p) => p.slug === data && p.published);
     // A read that finds out it may not be kept, though the page below says it is complete.
     if (post?.secret) neverStore();
+    // Start puts this status on the answer again, after the middleware.
+    if (post?.forced) setResponseStatus(200);
     return post ? { title: post.title, noindex: post.noindex === true, degraded: false } : null;
   });
 
@@ -64,6 +66,7 @@ export const fetchNeverLate = createServerFn({ method: 'GET' }).handler(async ({
 // One that sets the CDN headers itself instead of asking.
 export const fetchByHand = createServerFn({ method: 'GET' }).handler(async () => {
   setResponseHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=60');
+  setResponseHeader('Cache-Control', 'public, max-age=60');
   return { name: 'by hand' };
 });
 // One that asks, and reads another that asks with other tags: its own count.

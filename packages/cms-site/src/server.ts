@@ -1,5 +1,6 @@
 // The server side of stored pages, for a TanStack Start site on Vercel: which answers may be stored, the purge, and the
-// data of a link click. `@vercel/functions` is the site's own copy (an optional peer).
+// data of a link click. Its two imports are the site's own copies (optional peers).
+import { removeResponseHeader, setResponseHeader, setResponseStatus } from '@tanstack/react-start/server';
 import { addCacheTag, dangerouslyDeleteByTag, invalidateByTag } from '@vercel/functions';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -62,13 +63,25 @@ export async function answerRequest(
         const response = await respond();
         return listed ? finish(response, said, indexable) : clear(response, said);
       });
-  if (indexable) return answer;
+  if (indexable) return settle(answer);
   const headers = new Headers(answer.headers);
   headers.set('x-robots-tag', NOINDEX);
-  return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
+  return settle(new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers }));
 }
 
-const CDN_HEADERS = ['vercel-cdn-cache-control', 'cdn-cache-control', 'vercel-cache-tag'];
+const CDN_HEADERS = ['vercel-cdn-cache-control', 'cdn-cache-control', 'vercel-cache-tag'] as const;
+
+// Start keeps what the reads set with setResponseStatus and setResponseHeader, and puts it on the answer again after the
+// middleware: a 503 could become a stored 200. So Start is told the answer's own status and cache headers, last.
+function settle(answer: Response): Response {
+  setResponseStatus(answer.status);
+  for (const name of [...CDN_HEADERS, 'cache-control', 'x-robots-tag', 'location', 'retry-after'] as const) {
+    const value = answer.headers.get(name);
+    if (value === null) removeResponseHeader(name as 'cache-control');
+    else setResponseHeader(name as 'cache-control', value);
+  }
+  return answer;
+}
 
 // An answer that is not a stored page: what the CDN may keep of it, and for how long.
 async function clear(response: Response, said: Said): Promise<Response> {

@@ -44,8 +44,8 @@ test(
 
 test('every peer dependency is optional, and the one dependency is yaml', () => {
   const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8')) as Record<string, unknown>;
-  // Only /server loads it. A site has it; the CMS and a site without stored pages do not need it.
-  const peers = ['@vercel/functions'];
+  // Only /server loads them. A site has both; the CMS and a site without stored pages need neither.
+  const peers = ['@tanstack/react-start', '@vercel/functions'];
   expect(Object.keys(manifest.peerDependencies as object)).toEqual(peers);
   expect(manifest.peerDependenciesMeta).toEqual(Object.fromEntries(peers.map((peer) => [peer, { optional: true }])));
   expect(Object.keys(manifest.dependencies as object)).toEqual(['yaml']);

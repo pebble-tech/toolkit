@@ -8,8 +8,8 @@ it. It keeps the site's pages stored on Vercel ([Stored pages](#stored-pages)). 
 pnpm add @pebbletech/cms-site
 ```
 
-Node `>=22.14`. The package has one dependency, `yaml`, which only the `containment` guard reads, and one optional peer,
-`@vercel/functions`, which only `/server` loads.
+Node `>=22.14`. The package has one dependency, `yaml`, which only the `containment` guard reads, and two optional peers,
+`@tanstack/react-start` and `@vercel/functions`, which only `/server` loads.
 
 | Part | For |
 |---|---|

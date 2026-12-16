@@ -1,5 +1,12 @@
 // The CMS, held by the test that runs this site in its own process.
-export type Post = { slug: string; title: string; published: boolean; noindex?: boolean; secret?: boolean };
+export type Post = {
+  slug: string;
+  title: string;
+  published: boolean;
+  noindex?: boolean;
+  secret?: boolean;
+  forced?: boolean;
+};
 type Cms = { down: boolean; footerDown: boolean; posts: Post[] };
 
 const cms = () => (globalThis as unknown as { fixtureCms: Cms }).fixtureCms;

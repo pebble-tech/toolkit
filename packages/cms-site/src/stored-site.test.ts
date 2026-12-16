@@ -26,7 +26,7 @@ const stored = defineStoredPages({
   pages: ['/', '/posts/:slug', '/notes/:slug/', '/sitemap.xml'],
 });
 
-type Post = { slug: string; title: string; published: boolean; noindex?: boolean; secret?: boolean };
+type Post = { slug: string; title: string; published: boolean; noindex?: boolean; secret?: boolean; forced?: boolean };
 const cms = { down: false, footerDown: false, posts: [] as Post[] };
 let built: { out: string; remove: () => void };
 let site: VercelStandIn;
@@ -244,6 +244,12 @@ describe('a site with stored pages', () => {
     cms.posts.push({ slug: 'members', title: 'For members', published: true, secret: true });
     for (let i = 0; i < 2; i++)
       expect(await site.ask(stored.host, '/posts/members')).toMatchObject({ status: 503, cache: 'MISS' });
+  });
+
+  test('a page that is not to be stored stays a 503 when a read of it sets another status', async () => {
+    cms.posts.push({ slug: 'forced', title: 'Forced', published: true, secret: true, forced: true });
+    for (let i = 0; i < 2; i++)
+      expect(await site.ask(stored.host, '/posts/forced')).toMatchObject({ status: 503, cache: 'MISS' });
   });
 
   test.each(['/posts/lazy', '/lazy'])(
