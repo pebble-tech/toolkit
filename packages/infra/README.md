@@ -1126,7 +1126,7 @@ What the deploy trusts, and what it does not:
 
 - **The artifact is data.** It is downloaded by the triggering run's id and copied into a fresh directory that holds
   only `.vercel/output`: no install, no `node` or `pnpm` on its files, no `package.json` or lifecycle script from it.
-  The prep refuses a symlink, a path that leaves the artifact, a `.vercel` directory inside the output, a function
+  The prep refuses a symlink (but one function of the output linked to another, below), a path that leaves the artifact, a `.vercel` directory inside the output, a function
   `.vc-config.json` with `filePathMap` or `environment`, and an output with no version 3 `config.json`; it leaves out
   `builds.json` and any `project.json`.
 - **Ids come from main.** `vercel-project-id` (`prj_…`) and `vercel-team-id` (`team_…`) are the stub's inputs,
@@ -1183,6 +1183,21 @@ from it. The value is main's, never read from the artifact, and must be a plain 
 segment, at most 64 bytes, not inside `.vercel`). For a root-level project leave it empty: `prepare` then creates no
 directory. Set it whenever the project has a subdirectory root. A caller that runs the script directly, such as a site's
 `deploy-production.yml`, passes `--root-directory apps/marketing` to the same `prepare` call.
+
+`prepare` keeps one kind of symlink, because Vercel's Build Output defines it and Nitro writes it for each stored page
+(ISR): a relative link at `functions/<path>.func` to another `functions/<path>.func` directory of the same output, or to
+such a link. It stays a link in the deploy. Everything else is refused: a link anywhere else or under another name, an
+absolute one, one that leaves `functions` at any step or does not take the shortest way, and one to a file, to a
+directory that is no function, to nothing or to itself.
+
+After the site's deploy, `site-deploy-production.yml` runs two jobs side by side: the read-only smoke, and `warm-up`. A
+release starts with no stored pages, so `warm-up` asks the released site for each page of its `/sitemap.xml`, one request
+every 6 seconds, the home page first; a page that failed gets a second try at the end. Only the path of an address is
+asked for: a stored page is the same for every query string. It stops at the first 403, 429 or challenge, after three
+failures in a row and after 6 minutes. It can never fail the release, and it holds no secret. A release published while it
+runs waits for it (the caller's `deploy-production` group); cancel the job to go on at once. A site whose `/sitemap.xml` is missing, a
+redirect or a sitemap index gets that one request and nothing more. It is a job of its own because Vercel's bot protection
+judges by address: a burst from the smoke's runner could get the smoke challenged.
 
 ### The Vercel token
 
