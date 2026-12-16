@@ -23,10 +23,12 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { basename, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 class Refusal extends Error {}
@@ -204,9 +206,43 @@ function parseFile(artifact, rel) {
 }
 
 /**
+ * The text of a symlink `prepare` may keep, or a refusal. Vercel's Build Output lets a function be a link to another one
+ * ("A `.func` directory may be a symlink to another `.func` directory"), and that is the only link taken: a relative
+ * link, itself a function under the output's `functions`, to a real function directory there. `artifact` is a real path.
+ * Each step is checked as well as the end: the place the text names must be a function too, and when that is a link it
+ * goes through here itself, so a chain that leaves and comes back is refused. So is a link to nothing or to itself.
+ */
+function functionLink(artifact, path) {
+  const refuse = (why) => new Refusal(`${relative(artifact, path)} is a symlink ${why}`);
+  // `functions/<path>.func`, and nothing inside such a directory.
+  const isFunction = (at) => {
+    const [top, ...names] = relative(artifact, at).split(sep);
+    return top === 'functions' && names.length > 0 && names.findIndex((n) => n.endsWith('.func')) === names.length - 1;
+  };
+  const text = readlinkSync(path);
+  if (!isFunction(path)) throw refuse('that is not a function of the Build Output');
+  if (isAbsolute(text)) throw refuse('to an absolute path');
+  const at = resolve(dirname(path), text);
+  // The shortest way there, so the text names nothing else: one that leaves the output and comes back by the artifact's
+  // own name, or goes through a directory that is not copied, would lead nowhere in the copy.
+  if (text.replace(/^\.\//, '') !== relative(dirname(path), at)) throw refuse('that takes a detour');
+  if (!isFunction(at)) throw refuse('to something that is not a function of the Build Output');
+  let real;
+  try {
+    real = realpathSync(path);
+  } catch {
+    throw refuse('to nothing');
+  }
+  if (!isFunction(real) || !existsSync(join(real, '.vc-config.json'))) {
+    throw refuse('to something that is not a function of the Build Output');
+  }
+  return text;
+}
+
+/**
  * A5: copies the artifact's Build Output into `<dir>/.vercel/output`, and nothing else into `<dir>`. Refuses a
- * symlink or anything but a file or directory, a path that leaves the artifact, a `.vercel` directory inside it, a
- * function config that maps files from elsewhere (`filePathMap`) or sets its own `environment`, and an output with no
+ * symlink (but one function linked to another, see `functionLink`, which stays a link) or anything but a file or
+ * directory, a path that leaves the artifact, a `.vercel` directory inside it, a function config that maps files from elsewhere (`filePathMap`) or sets its own `environment`, and an output with no
  * version 3 `config.json`. Leaves out `builds.json` (the build's own report, which `--prebuilt` reads) and the
  * `.vercel` files a project link would use.
  *
@@ -230,6 +266,8 @@ export function prepare(artifact, dir, root = '') {
   }
   if (existsSync(dir) && readdirSync(dir).length > 0) throw new Refusal(`${dir} is not empty`);
   const files = [];
+  const links = [];
+  const real = realpathSync(artifact);
   const walk = (at) => {
     for (const name of readdirSync(at)) {
       const path = join(at, name);
@@ -237,8 +275,11 @@ export function prepare(artifact, dir, root = '') {
       if (isAbsolute(rel) || rel === '..' || rel.startsWith(`..${sep}`))
         throw new Refusal(`${rel} leaves the artifact`);
       const stat = lstatSync(path);
-      if (stat.isSymbolicLink()) throw new Refusal(`${rel} is a symlink`);
       if (name === '.vercel') throw new Refusal(`${rel} is a .vercel directory inside the Build Output`);
+      if (stat.isSymbolicLink()) {
+        links.push({ rel, text: functionLink(real, join(real, rel)) });
+        continue;
+      }
       if (stat.isDirectory()) walk(path);
       else if (stat.isFile()) files.push(rel);
       else throw new Refusal(`${rel} is not a file or a directory`);
@@ -261,10 +302,14 @@ export function prepare(artifact, dir, root = '') {
     mkdirSync(join(output, rel, '..'), { recursive: true });
     copyFileSync(join(artifact, rel), join(output, rel));
   }
+  for (const { rel, text } of links) {
+    mkdirSync(join(output, rel, '..'), { recursive: true });
+    symlinkSync(text, join(output, rel), 'dir');
+  }
   // The destination was empty, so the root cannot already exist unless the Build Output made it: `.vercel/output`
   // holds the only thing written so far, and a root outside `.vercel` never collides with it.
   if (root !== '') mkdirSync(join(dir, root), { recursive: true });
-  return { kept: kept.length, skipped: files.filter((rel) => skipped.has(rel)) };
+  return { kept: kept.length, links: links.length, skipped: files.filter((rel) => skipped.has(rel)) };
 }
 
 /**
@@ -401,8 +446,10 @@ async function main([command, ...args]) {
     }
     case 'prepare': {
       const { artifact, dir, root } = prepareArgs(args);
-      const { kept, skipped } = prepare(artifact, dir, root);
-      process.stdout.write(`copied ${kept} files; left out ${skipped.join(', ') || 'nothing'}\n`);
+      const { kept, links, skipped } = prepare(artifact, dir, root);
+      process.stdout.write(
+        `copied ${kept} files and ${links} links between functions; left out ${skipped.join(', ') || 'nothing'}\n`
+      );
       return;
     }
     case 'runtime-env': {

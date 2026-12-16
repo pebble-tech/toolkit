@@ -1,10 +1,21 @@
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -1089,15 +1100,101 @@ describe('prepare', () => {
     });
   });
 
-  test.each([
-    ['a file symlink', '/etc/passwd'],
-    ['a directory symlink', '/'],
-  ])('refuses %s', async (_what, target) => {
+  // Nitro writes the function of each stored page as a link to the one server function.
+  test('keeps a link from one function to another as the same link, directly and through a second one', async () => {
     const from = artifact(OUTPUT);
-    symlinkSync(target, join(from, 'static/link'));
+    mkdirSync(join(from, 'functions/our-picks'));
+    symlinkSync('./api.func', join(from, 'functions/index-isr.func'));
+    symlinkSync('../index-isr.func', join(from, 'functions/our-picks/[slug]-isr.func'));
     const to = mkdtempSync(join(tmpdir(), 'site-deploy-dir-'));
     const result = await script(['prepare', from, to], {});
-    expect([result.code, result.stderr]).toEqual([1, expect.stringContaining('static/link is a symlink')]);
+    const functions = join(realpathSync(to), '.vercel/output/functions');
+    expect([
+      result.code,
+      result.stdout,
+      readlinkSync(join(functions, 'index-isr.func')),
+      readlinkSync(join(functions, 'our-picks/[slug]-isr.func')),
+      realpathSync(join(functions, 'our-picks/[slug]-isr.func')),
+    ]).toEqual([
+      0,
+      'copied 4 files and 2 links between functions; left out nothing\n',
+      './api.func',
+      '../index-isr.func',
+      join(functions, 'api.func'),
+    ]);
+  });
+
+  // Where each link is, what it says, and what else is in the artifact: `to/` is a directory beside it.
+  test.each<[string, string, string, ((from: string) => void)?]>([
+    ['a file link to outside', 'static/link', '/etc/passwd'],
+    ['a directory link to outside', 'static/link', '/'],
+    ['a link outside functions, to a function', 'static/link.func', '../functions/api.func'],
+    ['a link of a name that is no function', 'functions/link', './api.func'],
+    ['a link inside a function, to a function', 'functions/api.func/inner.func', '../other.func'],
+    ['an absolute link to a function of the output itself', 'functions/link.func', '<artifact>/functions/api.func'],
+    ['a relative link that leaves the artifact', 'functions/link.func', '../../beside/x.func'],
+    ['a link to a directory that is no function', 'functions/link.func', './group'],
+    ['a link to a directory inside a function', 'functions/link.func', './api.func/inner.func'],
+    ['a link to a file', 'functions/link.func', './file.func'],
+    [
+      'a link to an empty function directory',
+      'functions/link.func',
+      './empty.func',
+      (from) => mkdirSync(join(from, 'functions/empty.func')),
+    ],
+    [
+      'a link through a directory that is not copied',
+      'functions/link.func',
+      './none/../api.func',
+      (from) => mkdirSync(join(from, 'functions/none')),
+    ],
+    ["a link that comes back by the artifact's own name", 'functions/link.func', '../../<name>/functions/api.func'],
+    ['a link to the functions directory, which holds it', 'functions/link.func', '.'],
+    ['a dangling link', 'functions/link.func', './missing.func'],
+    ['a link to itself', 'functions/link.func', './link.func'],
+    ['a link through a directory that is a link', 'functions/link.func', './linked/x.func'],
+    [
+      'a chain that leaves the artifact and comes back',
+      'functions/a.func',
+      './b.func',
+      (from) => {
+        const beside = mkdtempSync(join(tmpdir(), 'site-beside-'));
+        symlinkSync(join(from, 'functions/api.func'), join(beside, 'x.func'));
+        symlinkSync(
+          relative(join(realpathSync(from), 'functions'), join(realpathSync(beside), 'x.func')),
+          join(from, 'functions/b.func')
+        );
+      },
+    ],
+    [
+      'a chain that ends outside',
+      'functions/a.func',
+      './b.func',
+      (from) => symlinkSync('/etc', join(from, 'functions/b.func')),
+    ],
+  ])('refuses %s, and creates nothing', async (_what, at, text, more) => {
+    const from = artifact({
+      ...OUTPUT,
+      'functions/other.func/.vc-config.json': '{}',
+      'functions/group/x.func/.vc-config.json': '{}',
+      'functions/api.func/inner.func/.vc-config.json': '{}',
+      'functions/file.func': 'a file',
+    });
+    if (at.startsWith('functions/api.func/')) rmSync(join(from, at), { recursive: true });
+    if (text.includes('linked/')) symlinkSync('./group', join(from, 'functions/linked'));
+    more?.(from);
+    symlinkSync(text.replace('<artifact>', from).replace('<name>', basename(from)), join(from, at));
+    const to = mkdtempSync(join(tmpdir(), 'site-deploy-dir-'));
+    const result = await script(['prepare', from, to], {});
+    expect([result.code, result.stderr, readdirSync(to)]).toEqual([1, expect.stringContaining('is a symlink'), []]);
+  });
+
+  test('a function that others link to is held to the same config checks', async () => {
+    const from = artifact({ ...OUTPUT, 'functions/api.func/.vc-config.json': '{"environment":{"A":"b"}}' });
+    symlinkSync('./api.func', join(from, 'functions/index-isr.func'));
+    const to = mkdtempSync(join(tmpdir(), 'site-deploy-dir-'));
+    const result = await script(['prepare', from, to], {});
+    expect([result.code, result.stderr, readdirSync(to)]).toEqual([1, expect.stringContaining('sets environment'), []]);
   });
 });
 

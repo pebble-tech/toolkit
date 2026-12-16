@@ -19,6 +19,7 @@ import { validateMimeType } from 'payload/shared';
 
 import { createLevelSplitDestination } from './logger.js';
 import { MEDIA_SLUG, MEDIA_VIDEO_MIME_TYPES, createMediaCollection } from './media.js';
+import { AFTER_RESPONSE, type AfterResponse } from './revalidate.js';
 import { USERS_SLUG, createUsersCollection } from './users.js';
 
 export const DEFAULT_MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
@@ -92,6 +93,12 @@ export interface CmsConfigOptions {
   editor?: Config['editor'];
   sharp?: Config['sharp'];
   plugins?: Plugin[];
+  /**
+   * Next.js's `after` (`import { after } from 'next/server.js'`): the purges of `withRevalidateHooks` and
+   * `withGlobalRevalidateHooks` are then sent once the request has been answered, which is after Payload committed the
+   * change. Default: they are sent from the hook, just before the commit.
+   */
+  afterResponse?: AfterResponse;
   /** Merged over the admin settings this package sets (`user`, `importMap`). */
   admin?: Config['admin'];
   /**
@@ -434,7 +441,8 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
   const storage = options.storage ?? storageFromEnv();
   const cmsUrl = process.env.CMS_URL;
 
-  return buildConfig({
+  const { afterResponse } = options;
+  const built = buildConfig({
     secret,
     serverURL: cmsUrl,
     ...(cmsUrl ? { csrf: [cmsUrl] } : {}),
@@ -480,4 +488,7 @@ export function createCmsConfig(options: CmsConfigOptions = {}): Promise<Sanitiz
       ...(uploadCap ? [capAllUploads(uploadCap)] : []),
     ],
   });
+  if (!afterResponse) return built;
+  // On the finished config, so no plugin that sets `custom` itself can drop it.
+  return built.then((config) => ({ ...config, custom: { ...config.custom, [AFTER_RESPONSE]: afterResponse } }));
 }
