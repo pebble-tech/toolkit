@@ -58,7 +58,7 @@ export async function warmPages(base, options = {}) {
       const mitigated = response.headers.get('x-vercel-mitigated');
       unwelcome = status === 403 || status === 429 || mitigated !== null;
       note = mitigated ?? response.headers.get('x-vercel-cache') ?? '-';
-      body = await response.text();
+      if (!unwelcome) body = await response.text();
     } catch (error) {
       note = error instanceof Error ? error.name : 'error';
     }
