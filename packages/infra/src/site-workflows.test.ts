@@ -417,6 +417,8 @@ function settle(steps: Record<string, any>[]): Record<string, any>[] {
 
 /** Steps the shared workflows add on purpose: each fails a run whose caller passes a toolkit-ref that is not a sha. */
 const ADDED_STEPS = ['The toolkit ref is a full commit sha', 'Build-time env vars (build-env)'];
+/** The job the shared production deploy adds on purpose, beside the smoke; its own test is below. */
+const ADDED_JOBS = ['warm-up'];
 
 /** What a caller file runs, with each call of a shared workflow written out as the called jobs. */
 function renderCaller(path: string, shared: string): Rendered {
@@ -430,6 +432,7 @@ function renderCaller(path: string, shared: string): Rendered {
     const grant = job.permissions ?? raw.permissions;
     for (const [name, called] of Object.entries(call.raw.jobs as Record<string, any>)) {
       const own = name.slice(key.length + 1);
+      if (ADDED_JOBS.includes(own)) continue;
       const steps = settle(called.steps ?? []).filter((s) => !ADDED_STEPS.includes(s.name));
       jobs[own] = renderJob({ ...called, steps }, call.raw, {
         ifs: [job.if, called.if],
@@ -679,6 +682,27 @@ describe('compat goldens: the stubs and the shared workflows run what each site 
       run: 'bash -e -c "$VERIFY_SETUP"',
     });
     expect(steps[at + 1]!.name).toBe('Verify (lint, format, containment, typecheck, tests on Postgres)');
+  });
+});
+
+describe("site-deploy-production's warm-up", () => {
+  const jobs = (parse(readFileSync(join(SHARED, 'site-deploy-production.yml'), 'utf8')) as Record<string, any>).jobs;
+
+  test('cannot fail a release: nothing waits for it, and its own failure does not count', () => {
+    const waiting = Object.entries(jobs as Record<string, any>).filter(([, job]) =>
+      [job.needs].flat().includes('warm-up')
+    );
+    expect([waiting, jobs['warm-up']['continue-on-error'], jobs['warm-up'].needs]).toEqual([[], true, 'deploy']);
+  });
+
+  test("reads no secret, has no environment, and is not on the smoke's runner", () => {
+    const job = jobs['warm-up'];
+    expect([JSON.stringify(job).includes('secrets.'), job.environment, job.permissions]).toEqual([
+      false,
+      undefined,
+      { contents: 'read' },
+    ]);
+    expect(JSON.stringify(jobs.smoke)).not.toContain('warm-pages');
   });
 });
 

@@ -3,7 +3,8 @@ name: Site deploy production
 # Reusable: a site's release (base-site's deploy-production.yml, shared). Refuse unless the released commit is on main
 # and CI passed on a push to main for it, migrate prod's CMS schema with the owner login, `pulumi up` prod, seed the
 # first admin, build the CMS and the site here and deploy them to Vercel's production target (`vercel deploy
-# --prebuilt --prod`: the CMS from this checkout, the site through the toolkit's prepare), then the read-only smoke.
+# --prebuilt --prod`: the CMS from this checkout, the site through the toolkit's prepare), then the read-only smoke and,
+# beside it, the warm-up.
 # The site keeps a thin caller (copy .github/site-deploy/stubs/deploy-production.yml): `on: release: [published]`, the
 # run-wide `deploy-production` concurrency group, and this file pinned by sha. Docs:
 # packages/infra/README.md#site-stack-workflows.
@@ -326,8 +327,8 @@ jobs:
           done < "$RUNNER_TEMP/build-env"
           pnpm --filter @site/marketing build
 
-      # The toolkit's prepare, as for previews: a fresh directory holding only .vercel/output, refusing symlinks,
-      # files from outside the output and function configs that map files or set their own environment.
+      # The toolkit's prepare, as for previews: a fresh directory holding only .vercel/output, refusing symlinks (but one
+      # function linked to another), files from outside the output and function configs that map files or set their own environment.
       - name: Deploy the site to Vercel (production)
         env:
           VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID }}
@@ -368,3 +369,30 @@ jobs:
           SMOKE_BASE_URL: ${{ needs.deploy.outputs.site_url }}
           SMOKE_CMS_URL: ${{ needs.deploy.outputs.cms_url }}
         run: pnpm smoke
+
+  warm-up:
+    # Asks for each page of the sitemap once, so no visitor waits for the first copy of a stored page (warm-pages.mjs). It
+    # never fails a release: the script always exits 0, and a job that could not even start is not the release's failure.
+    # A job of its own, beside the smoke and not before it: at its gentle pace 40 pages take over four minutes, which
+    # the smoke should not wait, and Vercel's bot protection judges by address, so its requests must not come from the
+    # smoke's runner. No secret, and no environment.
+    needs: deploy
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the toolkit's warm-up script
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: pebble-tech/toolkit
+          ref: ${{ inputs.toolkit-ref }}
+          path: .toolkit
+          sparse-checkout: .github/site-deploy
+          persist-credentials: false
+
+      - name: Warm the site's pages
+        env:
+          SITE_URL: ${{ needs.deploy.outputs.site_url }}
+        run: node "$TOOLKIT/warm-pages.mjs" "$SITE_URL"
