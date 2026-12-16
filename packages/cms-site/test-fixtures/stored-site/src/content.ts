@@ -1,5 +1,6 @@
 import { verifyPreview } from '@pebbletech/cms-site';
 import { cacheServerFn, neverStore } from '@pebbletech/cms-site/server';
+import { redirect } from '@tanstack/react-router';
 import { createServerFn } from '@tanstack/react-start';
 import { setResponseHeader, setResponseStatus } from '@tanstack/react-start/server';
 
@@ -68,6 +69,15 @@ export const fetchByHand = createServerFn({ method: 'GET' }).handler(async () =>
   setResponseHeader('Vercel-CDN-Cache-Control', 'public, s-maxage=60');
   setResponseHeader('Cache-Control', 'public, max-age=60');
   return { name: 'by hand' };
+});
+// Two that send the browser elsewhere, and set a CDN header of their own.
+export const fetchMoved = createServerFn({ method: 'GET' }).handler(async () => {
+  setResponseHeader('CDN-Cache-Control', 'max-age=60');
+  throw redirect({ to: '/', statusCode: 301 });
+});
+export const fetchMovedAway = createServerFn({ method: 'GET' }).handler(async () => {
+  setResponseHeader('CDN-Cache-Control', 'max-age=60');
+  throw redirect({ href: 'https://elsewhere.example/', statusCode: 301 });
 });
 // One that asks, and reads another that asks with other tags: its own count.
 export const fetchOuter = createServerFn({ method: 'GET' }).handler(async ({ serverFnMeta }) => {

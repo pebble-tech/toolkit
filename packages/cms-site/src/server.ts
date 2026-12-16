@@ -57,16 +57,30 @@ export async function answerRequest(
     : isIndexable(stored, request.url, MARKETING_URL);
   const lost = (request.headers.has(ISR_FUNCTION_HEADER) && !listed) || isFunctionPath(stored, pathname);
   const said: Said = { pathname, never: false, tags: [] };
-  const answer = lost
-    ? notStored()
-    : await reading.run(said, async () => {
-        const response = await respond();
-        return listed ? finish(response, said, indexable) : clear(response, said);
-      });
-  if (indexable) return settle(answer);
+  if (lost) return settle(deny(notStored(), indexable));
+  return reading.run(said, async () => {
+    const response = await respond();
+    // Start gives the router's own redirect its address after this, on the very object, and makes a link click's into data
+    // for the browser. So a copy is judged, Start is told the outcome, and the object itself goes on.
+    const routed = Boolean((response as { options?: unknown }).options);
+    const click = pathname.startsWith(SERVER_FN) && request.headers.get('x-tsr-serverFn') === 'true';
+    if (routed && click) said.never = true;
+    const judged = routed ? new Response(null, response) : response;
+    const answer = deny(await (listed ? finish(judged, said, indexable) : clear(judged, said)), indexable);
+    if (!routed || answer.status === 503) return settle(answer);
+    if (!click) setResponseStatus(answer.status);
+    settleHeaders(answer);
+    return response;
+  });
+}
+
+const SERVER_FN = '/_serverFn/';
+
+function deny(answer: Response, indexable: boolean): Response {
+  if (indexable) return answer;
   const headers = new Headers(answer.headers);
   headers.set('x-robots-tag', NOINDEX);
-  return settle(new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers }));
+  return new Response(answer.body, { status: answer.status, statusText: answer.statusText, headers });
 }
 
 const CDN_HEADERS = ['vercel-cdn-cache-control', 'cdn-cache-control', 'vercel-cache-tag'] as const;
@@ -75,12 +89,16 @@ const CDN_HEADERS = ['vercel-cdn-cache-control', 'cdn-cache-control', 'vercel-ca
 // middleware: a 503 could become a stored 200. So Start is told the answer's own status and cache headers, last.
 function settle(answer: Response): Response {
   setResponseStatus(answer.status);
-  for (const name of [...CDN_HEADERS, 'cache-control', 'x-robots-tag', 'location', 'retry-after'] as const) {
+  settleHeaders(answer, ['location', 'retry-after']);
+  return answer;
+}
+
+function settleHeaders(answer: Response, more: readonly string[] = []): void {
+  for (const name of [...CDN_HEADERS, 'cache-control', 'x-robots-tag', ...more]) {
     const value = answer.headers.get(name);
     if (value === null) removeResponseHeader(name as 'cache-control');
     else setResponseHeader(name as 'cache-control', value);
   }
-  return answer;
 }
 
 // An answer that is not a stored page: what the CDN may keep of it, and for how long.
@@ -93,7 +111,7 @@ async function clear(response: Response, said: Said): Promise<Response> {
   // All of an answer that a cache may keep, before it goes out: a read that is still running can say never.
   if (!said.never && shared) response = new Response(response.body && (await response.arrayBuffer()), response);
   // A link click is cached only when its own function asked: a CDN header from anywhere else is no such word.
-  if (shared && !asked && said.pathname.startsWith('/_serverFn/')) said.never = true;
+  if (shared && !asked && said.pathname.startsWith(SERVER_FN)) said.never = true;
   if (!said.never && !asked) return response;
   const headers = new Headers(response.headers);
   if (said.never) {
@@ -193,5 +211,5 @@ export function neverStore(): void {
  */
 export function cacheServerFn(serverFnMeta: { id: string }, tags: readonly string[]): void {
   const said = reading.getStore();
-  if (said?.pathname === `/_serverFn/${serverFnMeta.id}`) said.tags = tags.filter(usableTag);
+  if (said?.pathname === `${SERVER_FN}${serverFnMeta.id}`) said.tags = tags.filter(usableTag);
 }

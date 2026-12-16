@@ -1,4 +1,5 @@
 import { answerRequest, neverStore } from '@pebbletech/cms-site/server';
+import { redirect } from '@tanstack/react-router';
 import { createMiddleware, createStart } from '@tanstack/react-start';
 
 import { storedPages } from './stored-pages';
@@ -40,6 +41,12 @@ const site = createMiddleware({ type: 'request' }).server(({ request, next }) =>
       });
     }
     if (pathname === '/posts/moved') return new Response(null, { status: 308, headers: { location: '/posts/first' } });
+    // The router's own redirect, which has no address yet: on a page of the list, and on one that is not.
+    if (pathname === '/posts/renamed') return redirect({ to: '/posts/$slug', params: { slug: 'first' } });
+    if (pathname === '/posts/renamed-secretly') {
+      neverStore();
+      return redirect({ to: '/posts/$slug', params: { slug: 'first' } });
+    }
     const { response } = await next();
     if (pathname === '/posts/hidden') response.headers.set('x-robots-tag', 'noindex');
     return response;

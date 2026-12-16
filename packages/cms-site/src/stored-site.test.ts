@@ -235,6 +235,18 @@ describe('a site with stored pages', () => {
       expect(await click('fetchByHand')).toMatchObject({ status: 200, control: 'private, no-store', kept: NOT_KEPT });
     });
 
+    test.each([
+      ['fetchMoved', '"to":"/"'],
+      ['fetchMovedAway', '"href":"https://elsewhere.example/"'],
+    ])('is the place to go when its function redirects, and is not kept: %s', async (name, place) => {
+      for (const origin of [stored.origin, `https://${STAGING}`]) {
+        process.env.MARKETING_URL = origin;
+        const reply = await click(name);
+        expect(reply).toMatchObject({ status: 200, control: 'private, no-store', kept: NOT_KEPT });
+        expect(reply.body).toContain(place);
+      }
+    });
+
     test("leaves a page's own headers alone", async () => {
       expect((await site.ask(stored.host, '/')).headers.get('vercel-cdn-cache-control')).toBeNull();
     });
@@ -292,6 +304,30 @@ describe('a site with stored pages', () => {
         null,
       ]);
     }
+  });
+
+  test.each([stored.host, STAGING])("the router's redirect keeps its address on %s", async (host) => {
+    for (const [path, status] of [
+      ['/old', 307],
+      ['/posts/renamed', 307],
+      ['/posts/renamed-secretly', 303],
+    ] as const) {
+      const reply = await site.ask(host, path);
+      expect([path, reply.status, reply.headers.get('location')]).toEqual([path, status, '/posts/first']);
+    }
+  });
+
+  test("the router's redirect on a listed page is stored with its address, and goes with the next purge", async () => {
+    const ask = async () => {
+      const reply = await site.ask(stored.host, '/posts/renamed', { headers: { 'x-tsr-serverFn': 'true' } });
+      return [reply.status, reply.cache, reply.headers.get('location')];
+    };
+    expect([await ask(), await ask()]).toEqual([
+      [307, 'MISS', '/posts/first'],
+      [307, 'HIT', '/posts/first'],
+    ]);
+    await purge('collection:posts');
+    expect(await ask()).toEqual([307, 'MISS', '/posts/first']);
   });
 
   test.each<[string, number, () => RequestInit]>([
