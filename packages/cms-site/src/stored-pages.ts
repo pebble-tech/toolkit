@@ -101,10 +101,19 @@ const NEVER = { 'Cache-Control': 'private, no-store' };
 // What a header and a cache tag can both hold. A tag left out, such as one with a Chinese slug, leaves the others.
 const usable = (tag: string) => /^[ -+\--~]{1,256}$/.test(tag);
 
+/** Whether the directives of an `X-Robots-Tag` or a robots meta tag say noindex. `max-image-preview:none` does not. */
+export function directsNoindex(directives: string): boolean {
+  return directives.split(',').some((directive) => /^((?!max-)[\w-]+:\s*)?(noindex|none)$/i.test(directive.trim()));
+}
+
 /** Whether a page of HTML tells search engines not to index it. */
 export function saysNoindex(html: string): boolean {
-  const tags = html.match(/<meta\b[^>]*>/gi) ?? [];
-  return tags.some((tag) => /\bname=["']?(robots|googlebot)\b/i.test(tag) && /\b(noindex|none)\b/i.test(tag));
+  const content = /\bcontent\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+  return (html.match(/<meta\b(?:"[^"]*"|'[^']*'|[^"'>])*>/gi) ?? []).some((tag) => {
+    const value = content.exec(tag);
+    const named = /\bname\s*=\s*["']?(robots|googlebot)["'\s/>]/i.test(tag.replace(content, ' '));
+    return named && directsNoindex(value?.[1] ?? value?.[2] ?? value?.[3] ?? '');
+  });
 }
 
 /**

@@ -4,7 +4,14 @@ import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 
 import { markIsrFunctions, withStoredPages } from './nitro.js';
-import { defineStoredPages, isIndexable, isIndexableDeployment, storedPageHeaders } from './stored-pages.js';
+import {
+  defineStoredPages,
+  directsNoindex,
+  saysNoindex,
+  isIndexable,
+  isIndexableDeployment,
+  storedPageHeaders,
+} from './stored-pages.js';
 
 const origin = 'https://client.example';
 const define = (pages: string[], at = origin) => defineStoredPages({ origin: at, pages });
@@ -95,6 +102,29 @@ describe('who may be indexed', () => {
       isIndexable(pebble, staging, own),
       isIndexableDeployment(pebble, staging),
     ]).toEqual([true, false, false]);
+  });
+});
+
+describe('saysNoindex', () => {
+  test.each([
+    ['<meta name="robots" content="noindex, nofollow">', true],
+    ["<meta content='NOINDEX' name = 'googlebot' />", true],
+    ['<meta name=robots content=none>', true],
+    ['<meta name="robots" content="index, max-image-preview:none">', false],
+    ['<meta name="robots" content="all">', false],
+    ['<meta name="description" content="name=robots, noindex">', false],
+    ['<p>noindex</p>', false],
+  ])('%s: %s', (html, says) => {
+    expect(saysNoindex(`<html><head><meta charset="utf-8">${html}</head></html>`)).toBe(says);
+  });
+
+  test.each([
+    ['noindex, nofollow', true],
+    ['googlebot: noindex', true],
+    ['max-image-preview:none', false],
+    ['', false],
+  ])('the header %j: %s', (header, says) => {
+    expect(directsNoindex(header)).toBe(says);
   });
 });
 

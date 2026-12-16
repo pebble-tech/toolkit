@@ -201,7 +201,8 @@ export function startOutput(out: string): VercelStandIn {
     };
     const copy = copies.get(key);
     if (copy?.stale) {
-      await render();
+      // In the background on Vercel: what happens to it does not reach this visitor.
+      await render().catch(() => {});
       return reply(copy, 'STALE');
     }
     if (copy) return reply(copy, 'HIT');
@@ -298,8 +299,8 @@ export async function checkIncompleteIsNotStored(
   cms: { breakCms: () => unknown; repairCms: () => unknown; purge: () => Promise<unknown> }
 ): Promise<void> {
   site.clear();
-  await cms.breakCms();
   try {
+    await cms.breakCms();
     for (let i = 0; i < 2; i++) {
       const broken = await site.ask(stored.host, path);
       assert.ok(broken.status >= 500, `${path} answered ${broken.status} without the CMS`);
@@ -340,12 +341,14 @@ export async function checkDraftIsNeverStored(
     ...stored.pages.flatMap((page) => {
       const parent = page.replace(/:\w+\/?$/, '');
       if (parent === page) return [];
+      // A site whose addresses end in a slash: what comes after the link is a value of its own, so the link stays valid.
+      const slash = page.endsWith('/') ? '/' : '';
       // "\\" is a path separator in a URL: once decoded, the page's own address becomes /preview.
-      const climb = `${'..\\'.repeat(parent.split('/').length - 2)}${draft.link.slice(1)}`;
+      const climb = `${'..\\'.repeat(parent.split('/').length - 2)}${draft.link.slice(1)}${slash && '&x='}`;
       const name = encodeURI(stored.functions[stored.pages.indexOf(page)]!);
       return [
-        `${parent}${encodeURIComponent(climb)}`,
-        `${name}?__isr_route=${encodeURIComponent(`${parent}${climb}`)}`,
+        `${parent}${encodeURIComponent(climb)}${slash}`,
+        `${name}?__isr_route=${encodeURIComponent(`${parent}${climb}${slash}`)}`,
       ];
     }),
   ];

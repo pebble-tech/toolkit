@@ -8,6 +8,7 @@ import {
   ISR_FUNCTION_HEADER,
   NOINDEX,
   NOT_FOUND_TAG,
+  directsNoindex,
   isFunctionPath,
   isIndexable,
   isIndexableDeployment,
@@ -62,7 +63,7 @@ export async function answerRequest(
 async function finish(response: Response, indexable: boolean): Promise<Response> {
   const redirect = [301, 302, 307, 308].includes(response.status);
   if (!redirect && ![200, 404, 410].includes(response.status)) return response;
-  const tags = response.headers.get('vercel-cache-tag')?.split(',') ?? [];
+  const tags = (response.headers.get('vercel-cache-tag') ?? '').split(',').flatMap((tag) => tag.trim() || []);
   if (tags.length === 0 && !redirect) return notStored(response);
   if (response.status !== 200 && !tags.includes(NOT_FOUND_TAG)) tags.push(NOT_FOUND_TAG);
   const { status, statusText, headers } = response;
@@ -71,7 +72,7 @@ async function finish(response: Response, indexable: boolean): Promise<Response>
     // The whole page before it is judged: it is made once for all its visitors, so nobody waits for it twice.
     if (response.body) body = await response.arrayBuffer();
     const html = body && /\bhtml\b/i.test(headers.get('content-type') ?? '') ? new TextDecoder().decode(body) : '';
-    if (indexable && (/noindex|none/i.test(headers.get('x-robots-tag') ?? '') || saysNoindex(html)))
+    if (indexable && (directsNoindex(headers.get('x-robots-tag') ?? '') || saysNoindex(html)))
       throw new Error('it says noindex: take it off the list of stored pages');
     // Stored without its tags, a page could not be purged.
     await addCacheTag(tags);
@@ -86,6 +87,7 @@ function notStored(response?: Response): Response {
   const headers = new Headers(response?.headers);
   headers.delete('vercel-cache-tag');
   headers.delete('location');
+  headers.delete('content-length');
   headers.set('cache-control', 'private, no-store');
   headers.set('retry-after', '30');
   return new Response(response?.body ?? null, { status: 503, headers });
@@ -107,7 +109,7 @@ export async function answerPurge(request: Request): Promise<Response> {
 
 /**
  * Keeps the data a browser asks for on a link click (`GET /_serverFn/...`) on Vercel's CDN: one copy per region, best
- * effort, purged by the pages' tags, and a day at most should a purge get lost. It is not ISR, because the same path also
+ * effort, purged by the pages' tags. Should a purge get lost, it is made again after a day, behind one more old answer. It is not ISR, because the same path also
  * serves drafts. Call it in each public read, last, once it has a complete answer: what does not call it (a draft, a
  * missing document, a failed read) is never cached. While a page renders on the server the same functions run inside the
  * page's own request, whose headers are the page's: nothing is set.

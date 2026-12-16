@@ -23,7 +23,7 @@ const SECRET = 'a-secret-for-tests-only';
 const STAGING = 'site-x-stg.pebbletech.my';
 const stored = defineStoredPages({
   origin: 'https://www.client.example',
-  pages: ['/', '/posts/:slug', '/sitemap.xml'],
+  pages: ['/', '/posts/:slug', '/notes/:slug/', '/sitemap.xml'],
 });
 
 const cms = { down: false, footerDown: false, posts: [] as { slug: string; title: string; published: boolean }[] };
@@ -69,7 +69,11 @@ describe('a site with stored pages', () => {
   });
 
   test('has one copy of its server function for all of them, and links to it', () => {
-    expect(site.output.symlinks.sort()).toEqual(['posts/[slug]-isr.func', 'sitemap.xml-isr.func']);
+    expect(site.output.symlinks.sort()).toEqual([
+      'notes/[slug]/-isr.func',
+      'posts/[slug]-isr.func',
+      'sitemap.xml-isr.func',
+    ]);
   });
 
   test('a stored page is indexable on the real host and noindex on every other, whichever asked first', async () => {
