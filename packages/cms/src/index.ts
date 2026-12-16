@@ -26,7 +26,7 @@ export {
   withGlobalRevalidateHooks,
   withRevalidateHooks,
 } from './revalidate.js';
-export type { PurgeGiveUp, PurgeTarget, RevalidateOptions } from './revalidate.js';
+export type { AfterResponse, PurgeGiveUp, PurgeTarget, RevalidateOptions } from './revalidate.js';
 export { formatStampNotice, notifySlackOnCreate, postToSlack } from './slack.js';
 export type { SlackMessage, SlackOptions, StampDetails, StampNotice } from './slack.js';
 export {
