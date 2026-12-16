@@ -162,7 +162,10 @@ async function purge(req: PayloadRequest, tags: string[], options: RevalidateOpt
   const afterResponse = req.payload.config?.custom?.[AFTER_RESPONSE] as AfterResponse | undefined;
   if (afterResponse) {
     try {
-      return afterResponse(() => send(req, tags, options));
+      // A copy: by the time it is sent, the hook has run for the other documents of a bulk edit.
+      const own = [...tags];
+      afterResponse(() => send(req, own, options));
+      return;
     } catch {
       // No request to wait for.
     }

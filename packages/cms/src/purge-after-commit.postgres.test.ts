@@ -68,6 +68,8 @@ describe.skipIf(skipped)('a purge and the commit of its change', () => {
       globals: [footer],
       logger: { options: { level: 'error' }, destination } as never,
       afterResponse,
+      // A plugin with a `custom` of its own.
+      plugins: [(incoming) => ({ ...incoming, custom: { own: true } })],
     });
     open.push(await getPayload({ config, key }));
     return { config, payloadInstanceCacheKey: key };
@@ -119,7 +121,7 @@ describe.skipIf(skipped)('a purge and the commit of its change', () => {
       if (pool && !pool.ended) await pool.end();
     }
     await reader?.end();
-    await new Promise((resolve) => server?.close(resolve));
+    if (server) await new Promise((resolve) => server.close(resolve));
     await admin(`DROP DATABASE IF EXISTS ${DATABASE}`);
   });
 
