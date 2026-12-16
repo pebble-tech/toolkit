@@ -141,14 +141,40 @@ function isPublished(doc: Doc): boolean {
   return doc?._status === 'published';
 }
 
-// A purge that fails must not fail the editor's save. Payload awaits the hook, so the retries run inline: a background
-// retry could be cut off when a serverless host ends the response. Worst case is `attempts` requests of `timeoutMs`
-// plus at most `maxDelayMs` between them; the save waits that long only when the site is down. A purge that gives up is
-// logged at error level and handed to `onGiveUp`; the page stays stale until the next publish.
+/**
+ * Runs `task` once the response of the current request has been sent, and throws when there is no such request: Next.js's
+ * `after` from `next/server`.
+ */
+export type AfterResponse = (task: () => Promise<void>) => void;
+
+/** Where `createCmsConfig` leaves its `afterResponse` in Payload's `custom` (server only), for the hooks to find. */
+export const AFTER_RESPONSE = 'pebbletechAfterResponse';
+
+// Every hook Payload has for a change or a delete, `afterOperation` included, runs before it commits, so a purge sent
+// from one can reach the site before the new text can be read: a page made in that moment keeps the old text. Payload
+// answers the request after the commit, so with `afterResponse` the purge waits for that. Without it, and outside a
+// request (a script, a migration, a test), where it throws, the purge is sent from the hook, as before: nothing else is
+// certain to run there before the process ends.
 async function purge(req: PayloadRequest, tags: string[], options: RevalidateOptions): Promise<void> {
   const configured =
     (options.siteUrl ?? process.env.MARKETING_URL) && (options.secret ?? process.env.REVALIDATE_SECRET);
   if (!configured && ['development', 'test'].includes(process.env.NODE_ENV ?? '')) return;
+  const afterResponse = req.payload.config?.custom?.[AFTER_RESPONSE] as AfterResponse | undefined;
+  if (afterResponse) {
+    try {
+      return afterResponse(() => send(req, tags, options));
+    } catch {
+      // No request to wait for.
+    }
+  }
+  await send(req, tags, options);
+}
+
+// A purge that fails must not fail the editor's save, so this never throws. The retries run inline: whoever waits for it
+// (the hook Payload awaits, or `afterResponse`, for which the host keeps the function alive) is what keeps a serverless
+// host from cutting them off. Worst case is `attempts` requests of `timeoutMs` plus at most `maxDelayMs` between them. A
+// purge that gives up is logged at error level and handed to `onGiveUp`; the page stays stale until the next publish.
+async function send(req: PayloadRequest, tags: string[], options: RevalidateOptions): Promise<void> {
   try {
     await sendPurge(tags, { ...options, attempts: options.attempts ?? DEFAULT_PURGE_ATTEMPTS });
   } catch (error) {

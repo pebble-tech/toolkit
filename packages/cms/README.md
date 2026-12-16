@@ -203,6 +203,28 @@ signed purge to `${MARKETING_URL}/api/revalidate` with `REVALIDATE_SECRET`, and 
 still purge. A failed purge does not fail the save (see Retries). In development and test with nothing configured it is
 skipped.
 
+### After the commit
+
+Every hook Payload has for a change or a delete runs before it commits the transaction (3.94.2: `afterChange`,
+`afterDelete` and `afterOperation`, then `commitTransaction`), and it has none that runs after. A purge sent from a hook
+can therefore reach the site a moment too early: a page made in that moment reads the old text and keeps it until the
+next purge. Payload answers a request only after the commit, so give `createCmsConfig` Next.js's `after` and the purges
+wait for the response:
+
+```ts
+// apps/cms/src/payload.config.ts
+import { after } from 'next/server';
+
+export default createCmsConfig({ afterResponse: after /* … */ });
+```
+
+It covers every collection and global of the config: publish, unpublish, delete, bulk edits and bulk deletes. On Vercel
+the function stays alive until the purge is done, the save no longer waits for the site, and a purge that gives up is
+logged and passed to `onGiveUp` the same way. Outside a request (`payload run`, a migration, a test) `after` throws and
+the purge is sent from the hook, before the commit, as it is without `afterResponse`; nothing else is sure to run before
+such a process ends. A page the site was already making when the purge arrived can still be stored with the old text. For
+both, the site's own expiry is the limit.
+
 Wire format:
 
 | Part | Value |
@@ -236,9 +258,9 @@ signature, a refused body) will not heal, so it fails at once. Every try is sign
 the receiver's 5 minute window, and a batch the site accepted is never sent again. The receiver treats a purge as
 idempotent, so a retry after a lost answer only purges twice.
 
-The retries run inside the hook, because Payload awaits hooks and a background retry could be cut off when a
-serverless host ends the response. The save waits only when the site is failing: at worst `attempts` requests of
-`timeoutMs` (10 s) plus the delays; lower `timeoutMs` to shorten that. The hook never throws.
+The retries run where the purge is sent: after the response with `afterResponse`, for which the host keeps the function
+alive, else inside the hook, which Payload awaits. In the hook the save waits when the site is failing: at worst
+`attempts` requests of `timeoutMs` (10 s) plus the delays; lower `timeoutMs` to shorten that. The hook never throws.
 
 A purge that gives up is logged at error level as `cache purge failed` with `tags`, `attempts` and `status`, and passed
 to `onGiveUp`, which can raise an alert. The tags are the ones not purged: the failed batch and any after it.
