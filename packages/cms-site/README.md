@@ -116,7 +116,8 @@ it has a complete answer:
 });
 ```
 
-It counts only for the function the browser asked for. A read that another one calls cannot cache the other's answer, so a
+It counts only for the function the browser asked for, and nothing else caches a link click: CDN headers a function sets
+itself are taken off. A read that another one calls cannot cache the other's answer, so a
 draft, or a read that goes on without something, is not cached when it forgets to say anything. `neverStore()` says it out
 loud: call it in a read of drafts and in one that failed. It marks the whole request, so it also keeps a page from being
 stored, and it wins over `cacheServerFn` and `storedPageHeaders` whichever came first.

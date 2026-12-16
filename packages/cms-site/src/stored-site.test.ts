@@ -231,6 +231,10 @@ describe('a site with stored pages', () => {
       }
     );
 
+    test('is not kept for a function that sets the CDN headers itself', async () => {
+      expect(await click('fetchByHand')).toMatchObject({ status: 200, control: 'private, no-store', kept: NOT_KEPT });
+    });
+
     test("leaves a page's own headers alone", async () => {
       expect((await site.ask(stored.host, '/')).headers.get('vercel-cdn-cache-control')).toBeNull();
     });

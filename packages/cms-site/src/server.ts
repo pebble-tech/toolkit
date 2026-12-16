@@ -79,6 +79,8 @@ async function clear(response: Response, said: Said): Promise<Response> {
     /\b(public|max-age|s-maxage)\b/i.test(response.headers.get('cache-control') ?? '');
   // All of an answer that a cache may keep, before it goes out: a read that is still running can say never.
   if (!said.never && shared) response = new Response(response.body && (await response.arrayBuffer()), response);
+  // A link click is cached only when its own function asked: a CDN header from anywhere else is no such word.
+  if (shared && !asked && said.pathname.startsWith('/_serverFn/')) said.never = true;
   if (!said.never && !asked) return response;
   const headers = new Headers(response.headers);
   if (said.never) {
@@ -106,7 +108,7 @@ async function clear(response: Response, said: Said): Promise<Response> {
 // - A 5xx passes: it is not stored.
 async function finish(response: Response, said: Said, indexable: boolean): Promise<Response> {
   const redirect = [301, 302, 307, 308].includes(response.status);
-  if (!redirect && ![200, 404, 410].includes(response.status)) return response;
+  if (!redirect && ![200, 404, 410].includes(response.status)) return said.never ? clear(response, said) : response;
   // A redirect that is not to be kept, such as one for a moment's trouble: Vercel would store it, but not a 303.
   if (redirect && (said.never || /no-store/i.test(response.headers.get('cache-control') ?? ''))) {
     const headers = new Headers(response.headers);
