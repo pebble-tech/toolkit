@@ -81,6 +81,7 @@ describe('who may be indexed', () => {
     ['https://client.example', true],
     ['https://client.pebbletech.my', false],
     ['https://x.vercel.app', false],
+    ['https://x.vercel.app./', false],
     ['nonsense', false],
     ['', false],
     [undefined, false],

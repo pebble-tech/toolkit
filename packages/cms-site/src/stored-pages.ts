@@ -36,7 +36,8 @@ export interface StoredPages {
   readonly functions: readonly string[];
 }
 
-const PEBBLE_HOST = /(^|\.)(pebbletech\.my|vercel\.app)$/i;
+// With the root's dot too: `x.vercel.app.` is the same host.
+const PEBBLE_HOST = /(^|\.)(pebbletech\.my|vercel\.app)\.?$/i;
 // Pebble's own site is the one whose real address is a Pebble name.
 const PEBBLE_SITE = /^(www\.)?pebbletech\.my$/;
 // Where answers differ by request, drafts among them: no listed page may take one in. So the first part of a path is
