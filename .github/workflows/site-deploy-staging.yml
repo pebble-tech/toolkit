@@ -76,7 +76,7 @@ jobs:
       # A reusable workflow cannot `uses: ./`, and `uses:` takes no expression: the setup action at the toolkit commit
       # tagged @pebbletech/infra@0.12.0, the one the sites' copies pinned (unchanged since).
       - name: Set up pnpm, Node.js, the dependencies and the Pulumi CLI
-        uses: pebble-tech/toolkit/.github/actions/setup@09a18608e88b37fda38038151fda0bcb41254881 # @pebbletech/infra@0.12.0
+        uses: pebble-tech/toolkit/.github/actions/setup@17b651ddb35abc159775b0b0f05426222f512487 # @pebbletech/infra@0.14.1
 
       - name: Build the infra program
         run: pnpm --dir infra build
