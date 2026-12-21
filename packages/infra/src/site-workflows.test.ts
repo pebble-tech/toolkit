@@ -453,6 +453,22 @@ const PINNED: Record<string, string> = {
 };
 
 /**
+ * The deploy workflows pin aws-actions/configure-aws-credentials by sha, and Renovate moves that pin. The golden keeps
+ * the sha the sites had, so it takes the one pin the shared deploy workflows use now. Two different pins fail here.
+ */
+const CREDENTIALS = 'aws-actions/configure-aws-credentials@';
+const CREDENTIALS_PIN = (() => {
+  const pins = new Set(
+    ['site-deploy-staging.yml', 'site-deploy-production.yml', 'site-preview-production.yml'].flatMap(
+      (file) =>
+        readFileSync(join(SHARED, file), 'utf8').match(/aws-actions\/configure-aws-credentials@[0-9a-f]{40}/g) ?? []
+    )
+  );
+  if (pins.size !== 1) throw new Error(`the shared deploy workflows pin ${CREDENTIALS} ${pins.size} ways`);
+  return [...pins][0]!;
+})();
+
+/**
  * The sites' CMS migration check was their own scripts/check-cms-migrations.sh; the shared site-ci.yml runs
  * @pebbletech/cms-site's pebble-site-guard instead (same base argument, same apps/cms), since adopting sites delete it.
  */
@@ -478,7 +494,8 @@ const SITE_BUILD_WITH_ENV = [
 ].join('\n');
 
 /**
- * The golden with the three named differences written in. CI's action tags become their pinned shas. The site's
+ * The golden with the named differences written in. The AWS credentials action takes today's pin. CI's action tags
+ * become their pinned shas. The site's
  * migration script becomes pebble-site-guard cms-migrations. bfa-web's own
  * "Install Chromium for the browser tests" step becomes the shared "Site setup before verify" step, at the same place
  * (after the install, before verify), running the same command from its caller's verify-setup: its browser test still
@@ -486,6 +503,11 @@ const SITE_BUILD_WITH_ENV = [
  */
 function expected(site: Site, file: File): Rendered {
   const golden = structuredClone(GOLDEN[`${site}/${file}`]!);
+  for (const job of Object.values(golden.jobs)) {
+    for (const step of job.steps as Record<string, any>[]) {
+      if (typeof step.uses === 'string' && step.uses.startsWith(CREDENTIALS)) step.uses = CREDENTIALS_PIN;
+    }
+  }
   if (file === 'deploy-production.yml') {
     // The site build step now exports build-env's vars (checked by the step before it) in its own shell, and both
     // production builds first unset the job's cloud credentials and state.
