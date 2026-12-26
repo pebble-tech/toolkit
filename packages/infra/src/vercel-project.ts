@@ -157,8 +157,20 @@ export interface VercelProjectArgs {
 
 /** The stage domain: with a Cloudflare zone to put its CNAME in, or `dns: false` to bind it in Vercel only. */
 export type StageDomain =
-  | { hostname: string; zoneId: pulumi.Input<string>; dns?: undefined }
-  | { hostname: string; dns: false; zoneId?: undefined };
+  | {
+      hostname: string;
+      zoneId: pulumi.Input<string>;
+      dns?: undefined;
+      /**
+       * The `_vercel.<apex>` TXT record's value, where the apex is the hostname without its first label
+       * (`pebbletech.my` for `app-brain-stg.pebbletech.my`): Vercel's challenge for this hostname,
+       * `vc-domain-verify=<hostname>,<code>` (another hostname's is refused), copied from Vercel's Domains page or, once
+       * set, the `verification` output. Pulumi makes that record in `zoneId`'s zone, as for a production domain: a fixed
+       * value, retained and not protected; leave it out once verified to drop the record from the state.
+       */
+      verificationTxt?: string;
+    }
+  | { hostname: string; dns: false; zoneId?: undefined; verificationTxt?: undefined };
 
 /** A custom or apex production hostname. */
 export interface ProductionDomain {
@@ -207,7 +219,10 @@ export class VercelProject extends pulumi.ComponentResource {
    * a client's zone) and the TXT challenges Vercel lists for it, to add in a zone Pulumi does not manage.
    */
   readonly clientDnsRecords: pulumi.Output<ClientDnsRecord[]> | undefined;
-  /** Prod with `productionDomains`: Vercel's ownership challenges by hostname, empty once a hostname is verified. */
+  /**
+   * Prod with `productionDomains`, or a stage domain with `verificationTxt`: Vercel's ownership challenges by hostname,
+   * empty once a hostname is verified.
+   */
   readonly verification: pulumi.Output<Record<string, vercel.types.output.ProjectDomainVerification[]>> | undefined;
 
   constructor(name: string, args: VercelProjectArgs, opts?: pulumi.ComponentResourceOptions) {
@@ -233,13 +248,19 @@ export class VercelProject extends pulumi.ComponentResource {
       }
       if (args.domain) {
         // Types forbid these too; this is for callers without them. A skip is explicit, never a missing `zoneId`.
-        const { zoneId, dns } = args.domain;
+        const { hostname, zoneId, dns, verificationTxt } = args.domain;
         if (dns === false ? zoneId !== undefined : dns !== undefined || zoneId === undefined) {
           throw new OwnershipError(
-            `domain "${args.domain.hostname}": pass \`zoneId\` for its CNAME, or \`dns: false\` alone to bind it in Vercel only`
+            `domain "${hostname}": pass \`zoneId\` for its CNAME, or \`dns: false\` alone to bind it in Vercel only`
           );
         }
-        stage.assertOwnsHostname(args.domain.hostname);
+        stage.assertOwnsHostname(hostname);
+        if (verificationTxt !== undefined && dns === false) {
+          throw new OwnershipError(
+            `domain "${hostname}": \`verificationTxt\` makes a record in \`zoneId\`; \`dns: false\` makes none`
+          );
+        }
+        if (verificationTxt !== undefined) assertChallenge(hostname, verificationTxt);
       }
       assertProductionDomains(stage, args);
       assertNoSecretsInPlainText(`VercelProject ${name}`, args.vars ?? {}, args.plainTextAllowed);
@@ -323,6 +344,9 @@ export class VercelProject extends pulumi.ComponentResource {
           child()
         );
       }
+      let stageVerification:
+        | readonly [string, pulumi.Output<vercel.types.output.ProjectDomainVerification[]>]
+        | undefined;
       if (args.domain) {
         const { hostname, zoneId } = args.domain;
         // A hostname is on one project and the provider adds a domain rather than moving it, so a replacement (a new
@@ -357,6 +381,21 @@ export class VercelProject extends pulumi.ComponentResource {
             child(args.cnameTarget === undefined ? undefined : { dependsOn: [domain] })
           );
         }
+        if (zoneId !== undefined && args.domain.verificationTxt !== undefined) {
+          // As a production domain's: the value passed, retained and not protected, and not after the domain.
+          new cloudflare.DnsRecord(
+            `${name}-vercel-txt`,
+            {
+              zoneId,
+              name: `_vercel.${hostname.slice(hostname.indexOf('.') + 1)}`,
+              type: 'TXT',
+              content: args.domain.verificationTxt,
+              ttl: 1,
+            },
+            { ...child(), protect: false, retainOnDelete: true }
+          );
+          stageVerification = [hostname, domain.verifications] as const;
+        }
       }
       const production = (args.productionDomains ?? []).map((spec) =>
         productionDomain(name, spec, { projectId, teamId, cnameTarget: args.cnameTarget, parent: this, child })
@@ -367,9 +406,14 @@ export class VercelProject extends pulumi.ComponentResource {
       this.clientDnsRecords = production.length
         ? pulumi.all(production.map((p) => p.clientDnsRecords)).apply((lists) => lists.flat())
         : undefined;
-      this.verification = production.length
+      // Only when asked for, so a program that sets neither registers what it did before.
+      const verifications = [
+        ...(stageVerification ? [stageVerification] : []),
+        ...production.map((p) => [p.hostname, p.verifications] as const),
+      ];
+      this.verification = verifications.length
         ? pulumi
-            .all(production.map((p) => p.verifications.apply((v) => [p.hostname, v ?? []] as const)))
+            .all(verifications.map(([hostname, v]) => v.apply((list) => [hostname, list ?? []] as const)))
             .apply((entries) => Object.fromEntries(entries))
         : undefined;
     }
@@ -399,16 +443,20 @@ function assertProductionDomains(stage: Stage, args: VercelProjectArgs): void {
     stage.assertCustomHostname(hostname, zoneName, stageZones);
     if (seen.has(hostname)) throw new NamespaceError(`hostname "${hostname}" is bound twice`);
     seen.add(hostname);
-    // The challenge for this hostname, not another's: vc-domain-verify=<this hostname>,<ASCII code>.
-    const challenge = new RegExp(`^vc-domain-verify=${hostname.replaceAll('.', '\\.')},[A-Za-z0-9_-]+$`);
-    if (verificationTxt !== undefined && !challenge.test(verificationTxt)) {
-      throw new NamespaceError(
-        `hostname "${hostname}": \`verificationTxt\` must be Vercel's challenge for it, vc-domain-verify=${hostname},<code>`
-      );
-    }
+    if (verificationTxt !== undefined) assertChallenge(hostname, verificationTxt);
     if (verificationTxt !== undefined && zoneId === undefined) {
       throw new OwnershipError(`hostname "${hostname}": \`verificationTxt\` makes a record in \`zoneId\`; pass it`);
     }
+  }
+}
+
+/** Refuses a value that is not Vercel's TXT challenge for this hostname: vc-domain-verify=<this hostname>,<ASCII code>. */
+function assertChallenge(hostname: string, verificationTxt: string): void {
+  const challenge = new RegExp(`^vc-domain-verify=${hostname.replaceAll('.', '\\.')},[A-Za-z0-9_-]+$`);
+  if (!challenge.test(verificationTxt)) {
+    throw new NamespaceError(
+      `hostname "${hostname}": \`verificationTxt\` must be Vercel's challenge for it, vc-domain-verify=${hostname},<code>`
+    );
   }
 }
 

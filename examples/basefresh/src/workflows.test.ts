@@ -218,7 +218,7 @@ describe('basefresh workflows', () => {
     test('prepare --preview-only clears a lock', () => {
       const workflows = broken(
         'deploy-staging.yml',
-        'pebble-infra preview prod --entries dist/entries.js --summary',
+        'pebble-infra preview prod --entries dist/entries.js --summary --if-exists',
         'pebble-infra prepare prod --preview-only --clear-lock'
       );
       expect(found(workflows)).toEqual([['lock', 'deploy-staging.yml#prod-preview']]);

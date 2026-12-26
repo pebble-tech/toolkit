@@ -898,3 +898,133 @@ describe('VercelProject stage domain with dns: false', () => {
     );
   });
 });
+
+describe('VercelProject stage domain verification', () => {
+  const challenge = (host: string) => ({
+    domain: `_vercel.${host.slice(host.indexOf('.') + 1)}`,
+    reason: 'pending_domain_verification',
+    type: 'TXT',
+    value: `vc-domain-verify=${host},abc123`,
+  });
+  /** Vercel lists a TXT challenge for every hostname it has not verified, as it did for brain's stage hosts. */
+  const mocks: pulumi.runtime.Mocks = {
+    newResource(args) {
+      const base = defaultMocks.newResource(args) as { id: string; state: Record<string, any> };
+      if (args.type !== 'vercel:index/projectDomain:ProjectDomain') return base;
+      return {
+        ...base,
+        state: { ...base.state, verified: false, verifications: [challenge(String(args.inputs.domain))] },
+      };
+    },
+    call(args) {
+      if (args.token === 'cloudflare:index/getZone:getZone') {
+        return { id: args.inputs.zoneId, zoneId: args.inputs.zoneId, name: 'pebbletech.my' };
+      }
+      return defaultMocks.call(args);
+    },
+  };
+  const run = (stack: string, domain: unknown, extra: Partial<VercelProjectArgs> = {}) =>
+    runProgram({ project: 'basefresh', stack, mocks }, () => {
+      const stage = new Stage('stage', { product: 'basefresh' });
+      return new VercelProject('web', {
+        stage,
+        ...stageArgs(stack),
+        ...extra,
+        domain: domain as VercelProjectArgs['domain'],
+      });
+    });
+  const component = (resources: Registration[]) => resources.find((r) => r.type === 'pebbletech:index:VercelProject')!;
+
+  test.each(['staging', 'prod'])(
+    '%s makes the _vercel TXT on the apex from the value passed, and outputs the challenges',
+    async (stack) => {
+      const { hostname } = stageArgs(stack).domain;
+      const verificationTxt = `vc-domain-verify=${hostname},abc123`;
+      const { resources, result } = await run(stack, { hostname, zoneId: 'zone-1', verificationTxt });
+      const txt = resources.filter((r) => r.name.includes('vercel-txt'));
+      expect([
+        txt.map((r) => [r.type, r.name, r.inputs, r.protect, r.retainOnDelete, r.dependencies]),
+        await valueOf(result.verification!),
+        component(resources).outputs!.verification,
+      ]).toEqual([
+        [
+          [
+            'cloudflare:index/dnsRecord:DnsRecord',
+            'web-vercel-txt',
+            { zoneId: 'zone-1', name: '_vercel.pebbletech.my', type: 'TXT', content: verificationTxt, ttl: 1 },
+            false,
+            true,
+            [],
+          ],
+        ],
+        { [hostname]: [challenge(hostname)] },
+        { [hostname]: [challenge(hostname)] },
+      ]);
+    }
+  );
+
+  test("the record is on the stage domain's own apex, which need not be pebbletech.my", async () => {
+    const hostname = 'app-basefresh.example.dev';
+    const { resources } = await run('prod', {
+      hostname,
+      zoneId: 'zone-9',
+      verificationTxt: `vc-domain-verify=${hostname},abc123`,
+    });
+    expect(resources.find((r) => r.name === 'web-vercel-txt')!.inputs.name).toBe('_vercel.example.dev');
+  });
+
+  test('without the value: no TXT record, no verification output, and the other resources are unchanged', async () => {
+    const { hostname } = stageArgs('staging').domain;
+    const without = await run('staging', { hostname, zoneId: 'zone-1' });
+    const withTxt = await run('staging', {
+      hostname,
+      zoneId: 'zone-1',
+      verificationTxt: `vc-domain-verify=${hostname},abc123`,
+    });
+    const shape = (resources: Registration[]) =>
+      resources
+        .filter((r) => r.custom && !r.name.includes('vercel-txt'))
+        .map((r) => [r.urn, r.inputs, r.protect, r.retainOnDelete, r.deleteBeforeReplace, [...r.dependencies].sort()])
+        .sort();
+    expect([
+      without.resources.filter((r) => r.name.includes('vercel-txt')),
+      without.result.verification,
+      'verification' in component(without.resources).outputs!,
+      shape(without.resources),
+    ]).toEqual([[], undefined, false, shape(withTxt.resources)]);
+  });
+
+  test('beside production domains, the verification output names every hostname', async () => {
+    const { hostname } = stageArgs('prod').domain;
+    const { result } = await run(
+      'prod',
+      { hostname, zoneId: 'zone-1', verificationTxt: `vc-domain-verify=${hostname},abc123` },
+      { productionDomains: [{ hostname: 'new.pebbletech.my', zoneName: 'pebbletech.my', zoneId: 'zone-1' }] }
+    );
+    expect(await valueOf(result.verification!)).toEqual({
+      [hostname]: [challenge(hostname)],
+      'new.pebbletech.my': [challenge('new.pebbletech.my')],
+    });
+  });
+
+  test.each([
+    'vc-domain-verify=app-basefresh-stg.pebbletech.my,abc 123',
+    // Another host's challenge: the other stage's, or the apex's.
+    'vc-domain-verify=app-basefresh.pebbletech.my,abc123',
+    'vc-domain-verify=pebbletech.my,abc123',
+    'vc-domain-verify=app-basefresh-stg.pebbletech.my,',
+    'v=spf1 include:evil',
+  ])('refuses %j as the TXT value for app-basefresh-stg.pebbletech.my', async (verificationTxt) => {
+    const { hostname } = stageArgs('staging').domain;
+    await expect(run('staging', { hostname, zoneId: 'zone-1', verificationTxt })).rejects.toThrow(
+      "`verificationTxt` must be Vercel's challenge for it, vc-domain-verify=app-basefresh-stg.pebbletech.my,<code>"
+    );
+  });
+
+  test('refuses the value beside dns: false, which makes no record', async () => {
+    const { hostname } = stageArgs('prod').domain;
+    await expect(
+      run('prod', { hostname, dns: false, verificationTxt: `vc-domain-verify=${hostname},abc123` })
+    ).rejects.toThrow(OwnershipError);
+  });
+});

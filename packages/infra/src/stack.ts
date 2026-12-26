@@ -207,6 +207,12 @@ export interface PrepareOptions {
   previewOnly?: boolean;
   /** Clear the lock a cancelled run left (`pulumi cancel`). Only a job that owns the stack's lock asks for this. */
   clearLock?: boolean;
+  /**
+   * With `previewOnly`: a stack that does not exist, or was created but never updated, gives `absent` in place of the
+   * refusal, so a preview before the first deploy has nothing to show and nothing to fail. Pending operations still
+   * refuse.
+   */
+  ifExists?: boolean;
 }
 
 /**
@@ -218,12 +224,19 @@ export interface PrepareOptions {
  * was created but never updated is created again.
  *
  * `previewOnly` never clears a lock and never creates, removes or recreates the stack; it only selects it and restores
- * its key, and refuses a stack that is missing, never updated or has pending operations.
+ * its key, and refuses a stack that is missing, never updated or has pending operations. With `ifExists`, a missing or
+ * never-updated stack gives `absent` instead and nothing is written; a backend that cannot be read still throws.
  */
-export function prepare(ctx: StackContext, stack: string, options: PrepareOptions = {}): 'created' | 'reset' | 'ready' {
+export function prepare(
+  ctx: StackContext,
+  stack: string,
+  options: PrepareOptions = {}
+): 'created' | 'reset' | 'ready' | 'absent' {
   if (options.previewOnly && options.clearLock) throw new Error('a preview never clears a lock');
+  if (options.ifExists && !options.previewOnly) throw new Error('only a preview skips a stack that is absent');
   const preview = stackKind(stack) === 'preview';
   const present = exists(ctx, stack);
+  if (options.previewOnly && !present && options.ifExists) return 'absent';
   if (options.previewOnly && !present) {
     throw new Error(
       `stack ${stack} does not exist; a preview does not create it (the deploying run does: ${suggest(ctx, 'prepare', stack)})`
@@ -243,6 +256,7 @@ export function prepare(ctx: StackContext, stack: string, options: PrepareOption
       );
     }
     if ((state.resources?.length ?? 0) === 0) {
+      if (options.ifExists) return 'absent';
       throw new Error(
         `stack ${stack} was never updated; a preview does not recreate it (the deploying run does: ${suggest(ctx, 'prepare', stack)})`
       );
