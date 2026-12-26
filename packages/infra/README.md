@@ -508,6 +508,9 @@ in two releases:
    refused) into that hostname's `verificationTxt` (its zone must be ours, `zoneId`) and release again: `<name>-vercel-txt-<hostname>`
    holds that value.
 
+For a stage or production domain alike, a TXT record with the same value already added by hand in the zone makes
+Pulumi's create fail as a duplicate: delete the hand-made record first, then set `verificationTxt`.
+
 For a client's zone, add what `clientDnsRecords` lists.
 
 ### Stage domain without DNS
