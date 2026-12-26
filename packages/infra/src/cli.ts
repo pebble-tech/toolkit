@@ -6,7 +6,9 @@
 //                                                     except with --preview-only)
 //   configure <stack> --entries <module>              write the stack config from the product's entries module
 //   up <stack> --entries <module> [--clear-lock]      prepare, configure, pulumi up, outputs to $GITHUB_OUTPUT
-//   preview <stack> --entries <module> [--summary]    prepare --preview-only, configure, pulumi preview --diff
+//   preview <stack> --entries <module> [--summary] [--if-exists]
+//                                                     prepare --preview-only, configure, pulumi preview --diff
+//                                                     (--if-exists: a stack not yet deployed is a line, exit 0)
 //   outputs <stack> [--github-output] [--if-exists]   the stack's outputs, before or after up
 //   remove pr-<n> --entries <module> [--clear-lock]   destroy a preview stack and leave nothing in its state path
 //   pg-database <drop|check> <name> [--owner <role>]  drop a database and its role, or check that the admin could
@@ -81,7 +83,7 @@ const COMMANDS: Record<string, readonly Flag[]> = {
   prepare: ['preview-only', 'clear-lock', 'entries', 'product'],
   configure: ['entries', 'product'],
   up: ['entries', 'clear-lock', 'product', 'outputs'],
-  preview: ['entries', 'summary', 'product'],
+  preview: ['entries', 'summary', 'if-exists', 'product'],
   outputs: ['outputs', 'github-output', 'if-exists'],
   remove: ['clear-lock', 'entries', 'product'],
   'pg-database': ['owner'],
@@ -91,7 +93,7 @@ const USAGE = `usage: pebble-infra <command> <stack> [flags]
   prepare <stack> [--preview-only | --clear-lock] [--entries <module>, required on pr-<n> unless --preview-only]
   configure <stack> --entries <module>
   up <stack> --entries <module> [--clear-lock] [--outputs <name>]
-  preview <stack> --entries <module> [--summary]
+  preview <stack> --entries <module> [--summary] [--if-exists]
   outputs <stack> [--github-output] [--if-exists] [--outputs <name>]
   remove pr-<n> --entries <module> [--clear-lock]
   pg-database <drop|check> <name> [--owner <role>]
@@ -290,12 +292,19 @@ export async function main(argv: string[], io: CliIo = processIo()): Promise<num
       }
       case 'preview': {
         if (flags.summary && !io.env.GITHUB_STEP_SUMMARY) throw new Error('--summary needs GITHUB_STEP_SUMMARY');
-        log(`stack ${stack}: ${prepare(context(), stack, { previewOnly: true })}`);
+        const prepared = prepare(context(), stack, { previewOnly: true, ifExists: flags['if-exists'] });
+        const heading = `### pulumi preview -s ${stack}${io.env.GITHUB_SHA ? ` (${io.env.GITHUB_SHA})` : ''}\n`;
+        if (prepared === 'absent') {
+          const line = `stack ${stack} has not been deployed yet; nothing to preview (its first deploy creates it)`;
+          log(line);
+          if (flags.summary) appendFileSync(io.env.GITHUB_STEP_SUMMARY!, `${heading}${line}\n`);
+          return 0;
+        }
+        log(`stack ${stack}: ${prepared}`);
         writeConfig();
         const result = await stream('pulumi', ['preview', '--diff', '--color', 'never', '--stack', stack]);
         if (flags.summary) {
-          const sha = io.env.GITHUB_SHA ? ` (${io.env.GITHUB_SHA})` : '';
-          const block = `### pulumi preview -s ${stack}${sha}\n\`\`\`diff\n${result.output.replace(/\n?$/, '\n')}\`\`\`\n`;
+          const block = `${heading}\`\`\`diff\n${result.output.replace(/\n?$/, '\n')}\`\`\`\n`;
           appendFileSync(io.env.GITHUB_STEP_SUMMARY!, block);
         }
         if (!result.ok) throw new Error(`pulumi preview -s ${stack} failed`);

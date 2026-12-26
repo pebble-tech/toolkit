@@ -6,7 +6,7 @@ pinning a version; the guardrails are defaults it cannot turn off.
 | Component | Creates | Refuses |
 |---|---|---|
 | `Stage` | nothing; parses the stack name and names, tags and protects everything else | a product id that is not one DNS label, is `pebble`, or is `pr`/`staging`/`prod`/`shared`; a kind that is not one DNS label; any stack other than `pr-<n>`, `staging`, `prod`, `shared` |
-| `VercelProject` | `shared`: the project (no Git connection, private source, Vercel Authentication on previews, Node `24.x` unless `nodeVersion` names another, Skew Protection at 12 hours unless `skewProtection` names another age or `false` ([Skew Protection](#skew-protection))), custom environments, the protection bypass, and a placeholder deployment so a pull request's preview is never the project's first deployment ([First deployment](#first-deployment)). `staging`/`prod`: env vars (secrets `sensitive`), the domain bound to the stage's environment (replaced delete-first, because a hostname is on one project: a new `projectId` leaves the hostname unserved for a few seconds during the apply; protected but not retained on prod, so that delete frees the hostname), an unproxied Cloudflare CNAME (not the `_vercel` TXT record Vercel may ask for: [Verify a Vercel domain](#verify-a-vercel-domain)). `prod`: custom and apex `productionDomains` with their CNAMEs, an opt-in `_vercel` TXT, and the `clientDnsRecords` and `verification` outputs ([Custom and apex domains](#custom-and-apex-domains)) | previews; the project outside `shared`; env vars or domains on `shared`; a secret-looking name in `vars`; `productionDomains` outside `prod`, outside their zone, with a hyphen below the zone, named twice, or in a `zoneId` whose zone is not `zoneName` |
+| `VercelProject` | `shared`: the project (no Git connection, private source, Vercel Authentication on previews, Node `24.x` unless `nodeVersion` names another, Skew Protection at 12 hours unless `skewProtection` names another age or `false` ([Skew Protection](#skew-protection))), custom environments, the protection bypass, and a placeholder deployment so a pull request's preview is never the project's first deployment ([First deployment](#first-deployment)). `staging`/`prod`: env vars (secrets `sensitive`), the domain bound to the stage's environment (replaced delete-first, because a hostname is on one project: a new `projectId` leaves the hostname unserved for a few seconds during the apply; protected but not retained on prod, so that delete frees the hostname), an unproxied Cloudflare CNAME, and an opt-in `_vercel` TXT ([Verify a Vercel domain](#verify-a-vercel-domain)). `prod`: custom and apex `productionDomains` with their CNAMEs, an opt-in `_vercel` TXT, and the `clientDnsRecords` and `verification` outputs ([Custom and apex domains](#custom-and-apex-domains)) | previews; the project outside `shared`; env vars or domains on `shared`; a secret-looking name in `vars`; a `verificationTxt` that is not Vercel's challenge for its hostname, or one beside `dns: false`; `productionDomains` outside `prod`, outside their zone, with a hyphen below the zone, named twice, or in a `zoneId` whose zone is not `zoneName` |
 | `Database` | an explicit Postgres provider on port 5432 with `sslmode=verify-full`, the owner login role, the database owned by it, the owner's grant to `pebble_operators`, the `public` revoke, each of `schemas` other than `public`, and on staging/prod the runtime role (made, unless `runtime` names one) and its grants on each of `schemas`; `directUrl` (owner) and `pooledUrl` (runtime) as secrets. `flavor: 'neon'` for a Neon branch. See [Database](#database) | any `owner*` argument; `runtime` on a preview; a runtime role that is the owner or the operators group; a database or owner name longer than 63 characters; a `schemas` that is not a list, an empty or repeated one, or a schema name that is not a lowercase identifier or is `pg_*` or `information_schema`; an unknown `flavor`; on Neon, a `-pooler` admin host. The names are always derived from `stage.databaseName()` |
 | `ApiFunction` | Lambda `nodejs22.x` from a prebuilt bundle, log group (30 days), role with the permissions boundary and only `AWSLambdaBasicExecutionRole`, a CloudWatch alarm on the function's errors (see [Errors alarm](#errors-alarm); `alarm: false` opts out), HTTP API without the execute-api endpoint, regional ACM certificate validated in Cloudflare, custom domain, CNAME | no domain; a boundary other than the stage's own `<product>-<env>-boundary` in the current account (a typed `PermissionsBoundaryArn` from `Stage` or `DeployRole`, checked when it resolves, so `pulumi preview` fails). Timeouts above 29 s are clamped |
 | `Worker` | Workers script from a prebuilt module with Workers observability on (`headSamplingRate`, 0 to 1, default 1: every request), R2 bucket `<product>-<env>-<kind>` (on prod, `adoptExisting` imports that same name instead of creating it), plain and secret bindings, custom domain (replaced delete-first, because a hostname has one custom domain: a new script name leaves the hostname unserved for a few seconds during the apply; protected but not retained on prod, so that delete frees the hostname) | a secret-looking name in `vars` unless listed in `plainTextAllowed`; `adoptExisting` outside prod |
@@ -482,11 +482,21 @@ What a product needs besides the setting:
 
 ### Verify a Vercel domain
 
-For the stage domain (`domain`), `VercelProject` creates the CNAME but not the TXT record Vercel asks for when it cannot
-verify a hostname on its own (for example when the apex is in use elsewhere in Vercel). After the first `staging` or
-`prod` release that binds the domain, open the project's Settings, Domains in Vercel: if the domain shows a TXT record
-to add, add that record, name `_vercel` on the apex and the value Vercel shows, unproxied, in the apex's Cloudflare
-zone.
+Vercel asks for a TXT record when it cannot verify a hostname on its own (for example when the apex is in use
+elsewhere in Vercel), and refuses TLS for the hostname until it is verified.
+
+For the stage domain (`domain` with `zoneId`), Pulumi can make it. After the first `staging` or `prod` release that
+binds the domain, open the project's Settings, Domains in Vercel. If the domain shows a `TXT` challenge on
+`_vercel.<apex>`, the apex being the hostname without its first label (`pebbletech.my` for
+`app-brain-stg.pebbletech.my`), copy its value (`vc-domain-verify=<hostname>,<code>`, for that very hostname) into the
+domain's `verificationTxt` and release again. `<name>-vercel-txt` holds that value, retained and not protected as a
+production domain's record is, and the `verification` output lists the hostname's challenges, empty once Vercel has
+verified it. With `dns: false`, `verificationTxt` is refused: add the record by hand, unproxied, in the apex's
+Cloudflare zone.
+
+```ts
+domain: { hostname: stage.hostname('app', 'pebbletech.my'), zoneId, verificationTxt: 'vc-domain-verify=app-brain-stg.pebbletech.my,abc123' },
+```
 
 For a production domain (`productionDomains`, [Custom and apex domains](#custom-and-apex-domains)) Pulumi can make it,
 in two releases:
@@ -549,11 +559,13 @@ the apex the record's name is the zone's full name, and Cloudflare flattens the 
 the zone `zoneId` names (`cloudflare.getZone`, so the Cloudflare token needs Zone Read): a mismatch fails the preview,
 and the domain and its records wait on that check. Without `zoneId`, nothing is made in DNS.
 
-Outputs (both only when `productionDomains` is set, so a program that does not use it registers what it did before):
+Outputs (only when `productionDomains` is set, or for `verification` the stage domain's `verificationTxt`, so a
+program that uses neither registers what it did before):
 
 - `clientDnsRecords`: `{ hostname, type, name, value }` per record a client's zone needs: the CNAME (for an apex
   without `zoneId`, Vercel's recommended A records instead), and every challenge Vercel lists.
-- `verification`: Vercel's ownership challenges, by hostname; empty once a hostname is verified.
+- `verification`: Vercel's ownership challenges, by hostname; empty once a hostname is verified. It lists the stage
+  domain too when that sets `verificationTxt` ([Verify a Vercel domain](#verify-a-vercel-domain)).
 
 Resource names carry the hostname, never a list index: `<name>-domain-<hostname>`, `<name>-cname-<hostname>`,
 `<name>-vercel-txt-<hostname>`. Adding, removing or reordering one hostname leaves every other in place, and the stage
@@ -892,7 +904,7 @@ pnpm --dir infra exec pebble-infra up staging --entries dist/entries.js --clear-
 | `prepare <stack> --preview-only` | selects the stack and restores its key; never clears a lock, creates, removes or resets, and refuses a stack that is missing, never updated or has pending operations |
 | `configure <stack> --entries <module>` | writes the stack config from the product's entries module; values go to Pulumi through stdin |
 | `up <stack> --entries <module> [--clear-lock] [--outputs <name>]` | `prepare`, `configure`, `pulumi up` (previews with `--refresh`, tried again twice on a template1 collision), then the outputs to `$GITHUB_OUTPUT` when it is set |
-| `preview <stack> --entries <module> [--summary]` | `prepare --preview-only`, `configure`, `pulumi preview --diff`; `--summary` appends the diff to `$GITHUB_STEP_SUMMARY` |
+| `preview <stack> --entries <module> [--summary] [--if-exists]` | `prepare --preview-only`, `configure`, `pulumi preview --diff`; `--summary` appends the diff to `$GITHUB_STEP_SUMMARY`. `--if-exists`: a stack that does not exist, or was created but never updated, is one line on stderr (and in the summary with `--summary`) and exit 0, with nothing configured or previewed; pending operations still fail. A staging run's `preview prod` passes it, so that run is green before prod's first release, whose gate needs it green |
 | `outputs <stack> [--github-output] [--if-exists] [--outputs <name>]` | prints the stack's `outputs` export with secrets hidden, or writes it to `$GITHUB_OUTPUT`; `--if-exists` exits 0 with nothing when the stack or the export does not exist yet (read before `up` to migrate first; on a `pr-<n>` stack after `prepare`, since a reset drops the database an earlier read would name) |
 | `remove pr-<n> --entries <module> [--clear-lock]` | destroys a preview, drops its database and role (with `previewDatabase`), removes the stack and deletes every state object it left under the S3 backend path. When the destroy fails and the state still holds anything beyond the Stage and database (a `Worker` whose delete was refused), it stops naming the types and keeps the state for another `remove` |
 | `pg-database <drop\|check> <name> [--owner <role>]` | drops a database and its role with `PG_ADMIN_URL`, or exits 3 naming the admin that could |

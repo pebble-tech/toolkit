@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, test } from 'vitest';
@@ -375,6 +375,52 @@ describe('prepare (the preview deploy job, before pulumi up)', () => {
       'stack prod was never updated; a preview does not recreate it'
     );
     expect(world.stacks.get('prod')).toEqual({ resources: 0, pending: 0, locked: false, updated: false });
+  });
+
+  // Before prod's first deploy (missing, or created by a run that stopped before up), a preview with ifExists has
+  // nothing to show: it creates, recreates and writes nothing.
+  test.each([
+    ['does not exist', undefined],
+    ['was never updated', { resources: 0, pending: 0, locked: false, updated: false }],
+  ])('a preview with ifExists of a prod stack that %s is absent, and changes nothing', (_what, before) => {
+    const world = new World();
+    const ctx = context(world);
+    if (before) world.stacks.set('prod', { ...before });
+    world.commands = [];
+    expect(prepare(ctx, 'prod', { previewOnly: true, ifExists: true })).toBe('absent');
+    expect([
+      world.stacks.get('prod'),
+      world.commands.filter((c) => /cancel|stack rm|stack init/.test(c)),
+      existsSync(join(ctx.projectDir, 'Pulumi.prod.yaml')),
+    ]).toEqual([before, [], false]);
+  });
+
+  test('a preview with ifExists still refuses pending operations, and readies a deployed stack', () => {
+    const world = new World();
+    const ctx = context(world);
+    world.stacks.set('staging', { resources: 12, pending: 1, locked: false, updated: true });
+    world.stacks.set('prod', { resources: 40, pending: 0, locked: true, updated: true });
+    expect(() => prepare(ctx, 'staging', { previewOnly: true, ifExists: true })).toThrow(
+      'stack staging has pending operations from an interrupted update; a preview does not clear them'
+    );
+    expect(prepare(ctx, 'prod', { previewOnly: true, ifExists: true })).toBe('ready');
+  });
+
+  test('a backend that cannot be read is not an absent stack, even with ifExists', () => {
+    const world = new World();
+    const ctx = context(world);
+    world.backendError = BACKEND_ERROR;
+    expect(() => prepare(ctx, 'prod', { previewOnly: true, ifExists: true })).toThrow(
+      `pulumi stack select prod failed:\n${BACKEND_ERROR}`
+    );
+  });
+
+  test('ifExists is only for a preview', () => {
+    const world = new World();
+    expect(() => prepare(context(world), 'prod', { ifExists: true })).toThrow(
+      'only a preview skips a stack that is absent'
+    );
+    expect(world.stacks.has('prod')).toBe(false);
   });
 
   test('staging with pending operations stops for a human instead of resetting', () => {

@@ -466,6 +466,55 @@ describe('preview', () => {
     const result = await p.run(['preview', 'prod', '--entries', 'entries.mjs'], SECRETS);
     expect([result.code, matching(p.commands(), /config|stack init|preview/)]).toEqual([1, []]);
   });
+
+  // Before prod's first deploy, the staging run's prod preview must pass: the release's gate needs that run green.
+  test('--if-exists on a stack that does not exist says so in one line and the summary, and exits 0', async () => {
+    const p = product();
+    const summary = join(p.infra, 'summary.md');
+    const result = await p.run(['preview', 'prod', '--entries', 'entries.mjs', '--summary', '--if-exists'], {
+      ...SECRETS,
+      GITHUB_STEP_SUMMARY: summary,
+      GITHUB_SHA: 'abc123',
+    });
+    const line = 'stack prod has not been deployed yet; nothing to preview (its first deploy creates it)';
+    expect([
+      result.code,
+      result.stderr,
+      readFileSync(summary, 'utf8'),
+      matching(p.commands(), /config|stack init|stack rm|cancel|preview/),
+      p.stateObjects(),
+    ]).toEqual([0, `${line}\n`, `### pulumi preview -s prod (abc123)\n${line}\n`, [], []]);
+  });
+
+  test('--if-exists on a stack never updated exits 0 and neither recreates nor configures it', async () => {
+    const p = product();
+    await p.run(['prepare', 'prod']);
+    const objects = p.stateObjects();
+    const before = p.commands().length;
+    const result = await p.run(['preview', 'prod', '--entries', 'entries.mjs', '--if-exists'], SECRETS);
+    expect([
+      result.code,
+      result.stderr,
+      matching(p.commands().slice(before), /config|stack init|stack rm|cancel|preview/),
+      p.stateObjects(),
+    ]).toEqual([
+      0,
+      'stack prod has not been deployed yet; nothing to preview (its first deploy creates it)\n',
+      [],
+      objects,
+    ]);
+  });
+
+  test('--if-exists on a deployed stack previews it as without the flag', async () => {
+    const p = product();
+    await p.run(['up', 'prod', '--entries', 'entries.mjs'], SECRETS);
+    const before = p.commands().length;
+    const result = await p.run(['preview', 'prod', '--entries', 'entries.mjs', '--if-exists'], SECRETS);
+    expect([result.code, matching(p.commands().slice(before), /^pulumi preview/)]).toEqual([
+      0,
+      ['pulumi preview --diff --color never --stack prod'],
+    ]);
+  });
 });
 
 describe('outputs', () => {
